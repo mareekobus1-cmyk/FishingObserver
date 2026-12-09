@@ -8,16 +8,9 @@ public enum FishingPhase
 
 public sealed class FishingCycle
 {
-    private const int SettleMs = 1200;
-    private const int ConfirmLocationMs = 75;
-    private const int LocationTolerance = 12;
-    private const int FishingChannelMs = 30000;
-    private const int EarliestSafeRetryMs = FishingChannelMs + 1000;
-    private const int MarkedAcquisitionMs = 5000;
-    private const int ReelFreshnessMs = 500;
-
     private enum CastReason { Normal, MissedCue, MaximumGap, Skipped, MaximumGapAfterSkip, MaximumGapAfterReel }
 
+    private readonly FishingConfiguration configuration;
     private readonly int minReactionMs, maxReactionMs, minRecastMs, maxRecastMs;
     private readonly bool guardSoundRecovery, allowSilentRetry;
     private readonly int timingJitterMs;
@@ -65,18 +58,34 @@ public sealed class FishingCycle
                         int castVariationMs = 0, int maxCastGapMs = int.MaxValue,
                         bool guardSoundRecovery = false, bool allowSilentRetry = true,
                         int timingJitterMs = 0)
+        : this(minReactionMs, maxReactionMs, minRecastMs, maxRecastMs, skipPercent, random,
+            castTimeoutMs, castVariationMs, maxCastGapMs, guardSoundRecovery, allowSilentRetry,
+            timingJitterMs, new FishingConfiguration())
+    { }
+
+    public FishingCycle(int minReactionMs, int maxReactionMs, int minRecastMs, int maxRecastMs,
+                        int skipPercent, Random random, int castTimeoutMs, int castVariationMs,
+                        int maxCastGapMs, bool guardSoundRecovery, bool allowSilentRetry,
+                        int timingJitterMs, FishingConfiguration configuration)
     {
+        if (configuration == null) throw new ArgumentNullException("configuration");
+        this.configuration = configuration;
+        if (configuration.SettleMs < 0 || configuration.ConfirmLocationMs < 0
+            || configuration.LocationTolerance < 0 || configuration.FishingChannelMs <= 0
+            || configuration.EarliestSafeRetryExtraMs < 0 || configuration.MarkedAcquisitionMs <= 0
+            || configuration.ReelFreshnessMs < 0)
+            throw new ArgumentException("Fishing timing configuration contains an invalid value.", "configuration");
         if (minReactionMs < 0) throw new ArgumentOutOfRangeException("minReactionMs");
         if (maxReactionMs < minReactionMs) throw new ArgumentOutOfRangeException("maxReactionMs");
         if (minRecastMs < 0) throw new ArgumentOutOfRangeException("minRecastMs");
         if (maxRecastMs < minRecastMs) throw new ArgumentOutOfRangeException("maxRecastMs");
         if (skipPercent < 0 || skipPercent > 100) throw new ArgumentOutOfRangeException("skipPercent");
-        if (castTimeoutMs <= SettleMs + ConfirmLocationMs)
+        if (castTimeoutMs <= configuration.SettleMs + configuration.ConfirmLocationMs)
             throw new ArgumentOutOfRangeException("castTimeoutMs");
-        if (castVariationMs < 0 || (long)castTimeoutMs - castVariationMs <= SettleMs + ConfirmLocationMs
+        if (castVariationMs < 0 || (long)castTimeoutMs - castVariationMs <= configuration.SettleMs + configuration.ConfirmLocationMs
             || (long)castTimeoutMs + castVariationMs > int.MaxValue)
             throw new ArgumentOutOfRangeException("castVariationMs");
-        if (maxCastGapMs <= SettleMs + ConfirmLocationMs)
+        if (maxCastGapMs <= configuration.SettleMs + configuration.ConfirmLocationMs)
             throw new ArgumentOutOfRangeException("maxCastGapMs");
         if (timingJitterMs < 0) throw new ArgumentOutOfRangeException("timingJitterMs");
 
@@ -172,11 +181,14 @@ public sealed class FishingCycle
     private void ScheduleNextLure(long nowMs)
     {
         lureTimerStart = nowMs;
-        int baseInterval = random.Next(7 * 60000, 13 * 60000 + 1);
-        int jitter = random.Next(-45000, 45001);
-        lureIntervalMs = Math.Max(5 * 60000, baseInterval + jitter);
-        if (random.NextDouble() < 0.08)
-            lureIntervalMs += random.Next(4 * 60000, 8 * 60000);
+        int baseInterval = random.Next(configuration.LureBaseMinimumIntervalMs,
+            configuration.LureBaseMaximumIntervalMs + 1);
+        int jitter = random.Next(-configuration.LureIntervalJitterMs,
+            configuration.LureIntervalJitterMs + 1);
+        lureIntervalMs = Math.Max(configuration.LureMinimumIntervalMs, baseInterval + jitter);
+        if (random.NextDouble() < configuration.LureExtensionChancePercent / 100.0)
+            lureIntervalMs += random.Next(configuration.LureExtensionMinimumMs,
+                configuration.LureExtensionMaximumMs + 1);
     }
 
     public void Start(long nowMs)
@@ -242,7 +254,8 @@ public sealed class FishingCycle
                 StopForNewMark("Bobber tracking needs a visible bobber.");
                 return;
             }
-            if ((Phase == FishingPhase.Settling || Phase == FishingPhase.Locating) && castAge >= MarkedAcquisitionMs)
+            if ((Phase == FishingPhase.Settling || Phase == FishingPhase.Locating)
+                && castAge >= configuration.MarkedAcquisitionMs)
             {
                 StopForNewMark("Could not confirm the new bobber within five seconds.");
                 return;
@@ -253,7 +266,8 @@ public sealed class FishingCycle
             if (nowMs - lureTimerStart >= lureWaitMs) Cast(nowMs, pressKey, deferredCast);
             return;
         }
-        if (GuardChannel && Phase != FishingPhase.WaitingToRecast && castAge >= FishingChannelMs)
+        if (GuardChannel && Phase != FishingPhase.WaitingToRecast
+            && castAge >= configuration.FishingChannelMs)
         {
             if (beforeMarkedCast != null && !allowSilentRetry)
             {
@@ -261,7 +275,8 @@ public sealed class FishingCycle
                 return;
             }
             Phase = allowSilentRetry ? FishingPhase.WaitingForRetry : FishingPhase.WaitingForCast;
-            if (allowSilentRetry && castAge >= EarliestSafeRetryMs) TryCastWhenDue(nowMs, pressKey);
+            if (allowSilentRetry && castAge >= configuration.FishingChannelMs
+                + configuration.EarliestSafeRetryExtraMs) TryCastWhenDue(nowMs, pressKey);
             return;
         }
         bool afterReel = Phase == FishingPhase.WaitingToRecast;
@@ -283,7 +298,7 @@ public sealed class FishingCycle
         }
         if (Phase == FishingPhase.WaitingToReel)
         {
-            if (GuardChannel && nowMs - biteAt - reactionDelayMs > ReelFreshnessMs)
+            if (GuardChannel && nowMs - biteAt - reactionDelayMs > configuration.ReelFreshnessMs)
             {
                 Phase = FishingPhase.Watching;
                 return;
@@ -298,7 +313,7 @@ public sealed class FishingCycle
             return;
         }
 
-        if (nowMs - castStarted < SettleMs) return;
+        if (nowMs - castStarted < configuration.SettleMs) return;
         if (locateBobber == null)
         {
             Phase = FishingPhase.Watching;
@@ -313,14 +328,14 @@ public sealed class FishingCycle
             return;
         }
         if (!candidate.HasValue ||
-            Math.Abs(found.Value.X - candidate.Value.X) > LocationTolerance ||
-            Math.Abs(found.Value.Y - candidate.Value.Y) > LocationTolerance)
+            Math.Abs(found.Value.X - candidate.Value.X) > configuration.LocationTolerance ||
+            Math.Abs(found.Value.Y - candidate.Value.Y) > configuration.LocationTolerance)
         {
             candidate = found;
             candidateSince = nowMs;
             return;
         }
-        if (nowMs - candidateSince < ConfirmLocationMs) return;
+        if (nowMs - candidateSince < configuration.ConfirmLocationMs) return;
         armBobber(found.Value);
         if (Phase == FishingPhase.Stopped) return;
         candidate = null;
@@ -339,7 +354,7 @@ public sealed class FishingCycle
         if (afterReel) reason = maxGapFirst ? CastReason.MaximumGapAfterReel : CastReason.Normal;
         else if (skippedCurrentCast) reason = maxGapFirst ? CastReason.MaximumGapAfterSkip : CastReason.Skipped;
         else reason = maxGapFirst ? CastReason.MaximumGap : CastReason.MissedCue;
-        bool betweenCasts = afterReel || nowMs - castStarted >= FishingChannelMs;
+        bool betweenCasts = afterReel || nowMs - castStarted >= configuration.FishingChannelMs;
         if (betweenCasts && pressLureKey != null && nowMs - lureTimerStart >= lureIntervalMs)
         {
             if (!pressLureKey())
@@ -404,14 +419,16 @@ public sealed class FishingCycle
             residualCastsRemaining--;
         }
 
-        if (random.NextDouble() < 0.04)
-            reaction = (int)(reaction * (0.70 + random.NextDouble() * 0.15));
+        // Early reel chance raised to 7 %
+        if (random.NextDouble() < configuration.EarlyReelChance)
+            reaction = (int)(reaction * (configuration.EarlyReelMinimumMultiplier
+                + random.NextDouble() * configuration.EarlyReelMultiplierRange));
 
         reactionDelayMs = Jitter(Math.Max(minReactionMs, reaction), 0);
         recastDelayMs = Jitter(recast, 0);
 
         int expiry = minExpiryMs == maxExpiryMs ? minExpiryMs : random.Next(minExpiryMs - 1, maxExpiryMs) + 1;
-        castExpiryMs = Jitter(expiry, SettleMs + ConfirmLocationMs + 1);
+        castExpiryMs = Jitter(expiry, configuration.SettleMs + configuration.ConfirmLocationMs + 1);
     }
 
     private int SampleCorrelated(int minimum, int maximum, ref int lastValue)
@@ -420,14 +437,17 @@ public sealed class FishingCycle
         int raw = SampleHumanDelay(minimum, maximum);
         if (lastValue > 0)
         {
-            double stick = 0.18 + random.NextDouble() * 0.08;
+            double stick = configuration.DelayCorrelationMinimum
+                + random.NextDouble() * configuration.DelayCorrelationRange;
             raw = (int)Math.Round(raw * (1.0 - stick) + lastValue * stick);
         }
         raw = (int)Math.Round(raw * (1.0 + tempoBias));
         raw = Math.Max(minimum, Math.Min(maximum, raw));
         lastValue = raw;
-        tempoBias = tempoBias * 0.92 + (random.NextDouble() - 0.5) * 0.06;
-        tempoBias = Math.Max(-0.15, Math.Min(0.15, tempoBias));
+        tempoBias = tempoBias * configuration.TempoBiasSmoothing
+            + (random.NextDouble() - 0.5) * configuration.TempoBiasRange;
+        tempoBias = Math.Max(-configuration.TempoBiasLimit,
+            Math.Min(configuration.TempoBiasLimit, tempoBias));
         return raw;
     }
 
@@ -435,7 +455,6 @@ public sealed class FishingCycle
     {
         if (minimum >= maximum) return minimum;
         double mean = Math.Log((minimum + maximum) * 0.5);
-        const double sigma = 0.34;
         double sample;
         int guard = 0;
         do
@@ -443,7 +462,7 @@ public sealed class FishingCycle
             double u1 = 1.0 - random.NextDouble();
             double u2 = 1.0 - random.NextDouble();
             double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-            sample = Math.Exp(mean + sigma * z);
+            sample = Math.Exp(mean + configuration.HumanDelaySigma * z);
             guard++;
         } while ((sample < minimum || sample > maximum) && guard < 40);
         if (guard >= 40) return SampleHumanDelayMixture(minimum, maximum);
@@ -454,7 +473,7 @@ public sealed class FishingCycle
     {
         if (minimum >= maximum) return minimum;
         double mid = (minimum + maximum) * 0.5;
-        bool alert = random.NextDouble() < 0.70;
+        bool alert = random.NextDouble() < configuration.AlertSampleChance;
         double centre = alert ? minimum + (mid - minimum) * 0.55 : mid + (maximum - mid) * 0.40;
         double spread = alert ? (mid - minimum) * 0.35 : (maximum - mid) * 0.45;
         int sample;

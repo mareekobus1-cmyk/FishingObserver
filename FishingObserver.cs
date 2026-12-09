@@ -16,6 +16,7 @@ internal sealed class FishingObserver : Form
     private readonly ComboBox testMode = new ComboBox();
     private readonly FlowLayoutPanel testActions = new FlowLayoutPanel();
     private readonly FishingTestLog testLog;
+    private readonly FishingConfiguration configuration;
     private DateTimeOffset? pendingTestStop;
     private bool ManualTest { get { return testMode.SelectedIndex == 1; } }
     private readonly Label guide = new Label();
@@ -86,17 +87,26 @@ internal sealed class FishingObserver : Form
         Application.Run(new FishingObserver());
     }
 
-    internal FishingObserver() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Fishing Observer", "splash.pattern"))
+    internal FishingObserver() : this(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Fishing Observer", "splash.pattern"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Fishing Observer", "Test sessions"), new FishingConfiguration())
     { }
 
     internal FishingObserver(string referencePath) : this(referencePath, Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Fishing Observer", "Test sessions"))
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Fishing Observer", "Test sessions"),
+        new FishingConfiguration())
     { }
 
     internal FishingObserver(string referencePath, string testLogDirectory)
+        : this(referencePath, testLogDirectory, new FishingConfiguration())
+    { }
+
+    internal FishingObserver(string referencePath, string testLogDirectory, FishingConfiguration configuration)
     {
         this.referencePath = referencePath;
+        this.configuration = configuration ?? throw new ArgumentNullException("configuration");
         testLog = new FishingTestLog(testLogDirectory);
         sound.LoadBuiltIns();
         string loadError = null;
@@ -344,17 +354,18 @@ internal sealed class FishingObserver : Form
 
     private void UpdateAttention(long now)
     {
-        if (now - lastAttentionUpdate < 8000) return;
+        if (now - lastAttentionUpdate < configuration.AttentionUpdateIntervalMs) return;
         lastAttentionUpdate = now;
-        attentionDrift = attentionDrift * 0.85 + (random.NextDouble() - 0.5) * 0.12;
-        attentionDrift = Math.Max(-0.25, Math.Min(0.25, attentionDrift));
+        attentionDrift = attentionDrift * configuration.AttentionSmoothing
+            + (random.NextDouble() - 0.5) * configuration.AttentionDriftRange;
+        attentionDrift = Math.Max(-configuration.AttentionDriftLimit,
+            Math.Min(configuration.AttentionDriftLimit, attentionDrift));
     }
 
     private int SampleHumanHold(int minimum, int maximum)
     {
         if (minimum >= maximum) return minimum;
         double mean = Math.Log((minimum + maximum) * 0.5);
-        const double sigma = 0.28;
         double sample;
         int guard = 0;
         do
@@ -362,7 +373,7 @@ internal sealed class FishingObserver : Form
             double u1 = 1.0 - random.NextDouble();
             double u2 = 1.0 - random.NextDouble();
             double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-            sample = Math.Exp(mean + sigma * z);
+            sample = Math.Exp(mean + configuration.HumanHoldSigma * z);
             guard++;
         } while ((sample < minimum || sample > maximum) && guard < 30);
         if (guard >= 30) return random.Next(minimum, maximum + 1);
@@ -877,7 +888,8 @@ internal sealed class FishingObserver : Form
                 (int)(recastDelay.Value * 1000), (int)(recastMax.Value * 1000), (int)skipPercent.Value, random,
                 castTimeoutMs: (int)(recoveryAfter.Value * 1000), castVariationMs: (int)(recoverySpread.Value * 1000),
                 maxCastGapMs: (int)(maxCastGap.Value * 1000), guardSoundRecovery: SoundMode,
-                allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value);
+                allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value,
+                configuration: configuration);
             if (autoLure.Checked)
                 cycle.ConfigureLure(() => PressAutomaticKey(Keys.F7), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
@@ -923,7 +935,9 @@ internal sealed class FishingObserver : Form
         int minimum = (int)keyHoldMin.Value;
         int maximum = (int)keyHoldMax.Value;
 
-        double arc = 1.0 + Math.Min(0.40, (clock.ElapsedMilliseconds - sessionStart) / 4200000.0);
+        // Weaker, slower session arc
+        double arc = 1.0 + Math.Min(configuration.SessionArcMaximum,
+            (clock.ElapsedMilliseconds - sessionStart) / configuration.SessionArcDurationMs);
         int fatMin = (int)(minimum * arc);
         int fatMax = (int)(maximum * arc);
         if (fatMin > fatMax) fatMax = fatMin;
@@ -931,29 +945,38 @@ internal sealed class FishingObserver : Form
         bool isReel = key == fishingKey && cycle != null &&
                       (cycle.Phase == FishingPhase.WaitingToReel || cycle.Phase == FishingPhase.SkippedBite);
         bool isLure = key == Keys.F7;
+        bool isRecast = key == fishingKey && cycle != null && cycle.Phase == FishingPhase.WaitingToRecast;
 
         if (isReel)
         {
-            fatMin = (int)(fatMin * 1.08);
-            fatMax = (int)(fatMax * 1.18);
+            fatMin = (int)(fatMin * configuration.ReelMinimumMultiplier);
+            fatMax = (int)(fatMax * configuration.ReelMaximumMultiplier);
         }
         else if (isLure)
         {
-            fatMin = (int)(fatMin * 1.15);
-            fatMax = (int)(fatMax * 1.25);
+            fatMin = (int)(fatMin * configuration.LureMinimumMultiplier);
+            fatMax = (int)(fatMax * configuration.LureMaximumMultiplier);
+        }
+        else if (isRecast)
+        {
+            fatMin = (int)(fatMin * configuration.RecastMinimumMultiplier);
+            fatMax = (int)(fatMax * configuration.RecastMaximumMultiplier);
         }
 
         double waitBias = 0.0;
-        if (lastWaitMs > 2800)
-            waitBias = Math.Min(0.22, (lastWaitMs - 2800) / 14000.0);
+        if (lastWaitMs > configuration.WaitBiasThresholdMs)
+            waitBias = Math.Min(configuration.WaitBiasMaximum,
+                (lastWaitMs - configuration.WaitBiasThresholdMs) / configuration.WaitBiasDurationMs);
 
         int holdMs = SampleHumanHold(fatMin, fatMax);
         holdMs = (int)(holdMs * (1.0 + waitBias));
         holdMs = Math.Max(fatMin, Math.Min(fatMax, holdMs));
 
-        if (isReel && random.NextDouble() < 0.16)
+        // Longer micro-hesitation range
+        if (isReel && random.NextDouble() < configuration.MicroHesitationChance)
         {
-            int micro = random.Next(70, 280);
+            int micro = random.Next(configuration.MicroHesitationMinimumMs,
+                configuration.MicroHesitationMaximumMs + 1);
             System.Threading.Thread.Sleep(micro);
         }
 
@@ -973,12 +996,15 @@ internal sealed class FishingObserver : Form
                 lastWaitMs = now - lastActionTime;
             lastActionTime = now;
 
-            if (key == fishingKey && random.NextDouble() < 0.015)
+            // Double-tap chance raised to 3 %
+            if (key == fishingKey && random.NextDouble() < configuration.DoubleTapChance)
             {
-                int gap = random.Next(40, 91);
+                int gap = random.Next(configuration.DoubleTapGapMinimumMs,
+                    configuration.DoubleTapGapMaximumMs + 1);
                 System.Threading.Thread.Sleep(gap);
                 int dummy;
-                FishingWindows.PressKey(game, key, random.Next(30, 70), out dummy);
+                FishingWindows.PressKey(game, key, random.Next(configuration.DoubleTapHoldMinimumMs,
+                    configuration.DoubleTapHoldMaximumMs + 1), out dummy);
             }
         }
         return sent;
