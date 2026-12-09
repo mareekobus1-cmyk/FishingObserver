@@ -21,7 +21,7 @@ public sealed class FishingCycle
     private readonly int minReactionMs, maxReactionMs, minRecastMs, maxRecastMs;
     private readonly bool guardSoundRecovery, allowSilentRetry;
     private readonly int timingJitterMs;
-    private int skipPercent;                     // now mutable for session arc
+    private int skipPercent;
     private readonly Random random;
     private readonly int minExpiryMs, maxExpiryMs, maxCastGapMs;
 
@@ -41,10 +41,12 @@ public sealed class FishingCycle
     private long lureTimerStart;
     private CastReason deferredCast;
 
-    // Correlated tempo state
     private int lastReactionMs;
     private int lastRecastMs;
-    private double tempoBias;          // -0.15 … +0.15
+    private double tempoBias;
+
+    private int residualReactionBonusMs;
+    private int residualCastsRemaining;
 
     public FishingPhase Phase { get; private set; }
     public int Reels { get; private set; }
@@ -93,10 +95,15 @@ public sealed class FishingCycle
         Stop();
     }
 
-    // Allow the observer to gently raise skip chance as the session ages
     public void SetSkipPercent(int value)
     {
         skipPercent = Math.Max(0, Math.Min(40, value));
+    }
+
+    public void ApplyResidualTension(int extraReactionMs, int casts)
+    {
+        residualReactionBonusMs = extraReactionMs;
+        residualCastsRemaining = casts;
     }
 
     public void ConfigureLure(Func<bool> pressLureKey, int waitMs = 6000)
@@ -165,7 +172,11 @@ public sealed class FishingCycle
     private void ScheduleNextLure(long nowMs)
     {
         lureTimerStart = nowMs;
-        lureIntervalMs = random.Next(7 * 60000, 13 * 60000 + 1);
+        int baseInterval = random.Next(7 * 60000, 13 * 60000 + 1);
+        int jitter = random.Next(-45000, 45001);
+        lureIntervalMs = Math.Max(5 * 60000, baseInterval + jitter);
+        if (random.NextDouble() < 0.08)
+            lureIntervalMs += random.Next(4 * 60000, 8 * 60000);
     }
 
     public void Start(long nowMs)
@@ -183,6 +194,8 @@ public sealed class FishingCycle
         lastReactionMs = 0;
         lastRecastMs = 0;
         tempoBias = 0;
+        residualReactionBonusMs = 0;
+        residualCastsRemaining = 0;
         StopReason = "";
         Phase = FishingPhase.WaitingForCast;
     }
@@ -382,42 +395,39 @@ public sealed class FishingCycle
         skippedCurrentCast = false;
         castStarted = nowMs;
 
-        // Human-shaped + correlated sampling
-        reactionDelayMs = SampleCorrelated(minReactionMs, maxReactionMs, ref lastReactionMs);
-        recastDelayMs = SampleCorrelated(minRecastMs, maxRecastMs, ref lastRecastMs);
+        int reaction = SampleCorrelated(minReactionMs, maxReactionMs, ref lastReactionMs);
+        int recast = SampleCorrelated(minRecastMs, maxRecastMs, ref lastRecastMs);
 
-        reactionDelayMs = Jitter(reactionDelayMs, 0);
-        recastDelayMs = Jitter(recastDelayMs, 0);
+        if (residualCastsRemaining > 0)
+        {
+            reaction += residualReactionBonusMs;
+            residualCastsRemaining--;
+        }
+
+        if (random.NextDouble() < 0.04)
+            reaction = (int)(reaction * (0.70 + random.NextDouble() * 0.15));
+
+        reactionDelayMs = Jitter(Math.Max(minReactionMs, reaction), 0);
+        recastDelayMs = Jitter(recast, 0);
 
         int expiry = minExpiryMs == maxExpiryMs ? minExpiryMs : random.Next(minExpiryMs - 1, maxExpiryMs) + 1;
         castExpiryMs = Jitter(expiry, SettleMs + ConfirmLocationMs + 1);
     }
 
-    // Correlated human sampler
     private int SampleCorrelated(int minimum, int maximum, ref int lastValue)
     {
         if (minimum >= maximum) return minimum;
-
-        // Base human sample
         int raw = SampleHumanDelay(minimum, maximum);
-
-        // Stickiness: pull 15–25 % toward the previous value
         if (lastValue > 0)
         {
             double stick = 0.18 + random.NextDouble() * 0.08;
             raw = (int)Math.Round(raw * (1.0 - stick) + lastValue * stick);
         }
-
-        // Soft tempo bias from recent history
         raw = (int)Math.Round(raw * (1.0 + tempoBias));
-
         raw = Math.Max(minimum, Math.Min(maximum, raw));
         lastValue = raw;
-
-        // Slowly update tempo bias (mean-reverting)
         tempoBias = tempoBias * 0.92 + (random.NextDouble() - 0.5) * 0.06;
         tempoBias = Math.Max(-0.15, Math.Min(0.15, tempoBias));
-
         return raw;
     }
 
@@ -436,7 +446,6 @@ public sealed class FishingCycle
             sample = Math.Exp(mean + sigma * z);
             guard++;
         } while ((sample < minimum || sample > maximum) && guard < 40);
-
         if (guard >= 40) return SampleHumanDelayMixture(minimum, maximum);
         return (int)Math.Round(sample);
     }

@@ -74,6 +74,8 @@ internal sealed class FishingObserver : Form
     private long lastActionTime;
     private int residualTensionCasts;
     private int residualTensionBonus;
+    private double attentionDrift;
+    private long lastAttentionUpdate;
 
     [STAThread]
     private static void Main()
@@ -338,6 +340,14 @@ internal sealed class FishingObserver : Form
         };
         cue.SelectedIndex = sound.HasTemplate ? 1 : 0;
         if (loadError != null) SetStatus(loadError);
+    }
+
+    private void UpdateAttention(long now)
+    {
+        if (now - lastAttentionUpdate < 8000) return;
+        lastAttentionUpdate = now;
+        attentionDrift = attentionDrift * 0.85 + (random.NextDouble() - 0.5) * 0.12;
+        attentionDrift = Math.Max(-0.25, Math.Min(0.25, attentionDrift));
     }
 
     private int SampleHumanHold(int minimum, int maximum)
@@ -881,6 +891,8 @@ internal sealed class FishingObserver : Form
             lastActionTime = clock.ElapsedMilliseconds;
             residualTensionCasts = 0;
             residualTensionBonus = 0;
+            attentionDrift = 0;
+            lastAttentionUpdate = clock.ElapsedMilliseconds;
             historyButton.Enabled = false;
             lastKey = null;
             nextReelReason = markedBite ? "Reel after manually marked bite" : null;
@@ -945,14 +957,6 @@ internal sealed class FishingObserver : Form
             System.Threading.Thread.Sleep(micro);
         }
 
-        // Early reel: 4% chance to shorten reaction
-        if (isReel && random.NextDouble() < 0.04 && cycle != null)
-        {
-            // This is a soft signal; actual shortening happens via cycle if exposed,
-            // otherwise just proceed with slightly shorter hold as a proxy.
-            holdMs = (int)(holdMs * (0.70 + random.NextDouble() * 0.15));
-        }
-
         int actualHoldMs;
         bool sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
 
@@ -969,12 +973,12 @@ internal sealed class FishingObserver : Form
                 lastWaitMs = now - lastActionTime;
             lastActionTime = now;
 
-            // Rare double-tap
             if (key == fishingKey && random.NextDouble() < 0.015)
             {
                 int gap = random.Next(40, 91);
                 System.Threading.Thread.Sleep(gap);
-                FishingWindows.PressKey(game, key, random.Next(30, 70), out _);
+                int dummy;
+                FishingWindows.PressKey(game, key, random.Next(30, 70), out dummy);
             }
         }
         return sent;
@@ -1022,11 +1026,12 @@ internal sealed class FishingObserver : Form
             reason = flavours[random.Next(flavours.Length)];
         }
 
-        // Post-skip residual tension
         if (reason.Contains("skipped") || reason.Contains("timeout") || reason.Contains("Retry"))
         {
             residualTensionCasts = 2;
             residualTensionBonus = random.Next(5, 11);
+            if (cycle != null)
+                cycle.ApplyResidualTension(random.Next(80, 220), 2);
         }
 
         string key = new KeysConverter().ConvertToString(lastAutomatedKey);
@@ -1066,6 +1071,8 @@ internal sealed class FishingObserver : Form
         }
         if (ManualTest) return;
 
+        UpdateAttention(clock.ElapsedMilliseconds);
+
         if (cycle != null)
         {
             long sessionMs = clock.ElapsedMilliseconds - sessionStart;
@@ -1077,6 +1084,8 @@ internal sealed class FishingObserver : Form
                 effectiveSkip += residualTensionBonus;
                 residualTensionCasts--;
             }
+            effectiveSkip = (int)(effectiveSkip * (1.0 + attentionDrift));
+            effectiveSkip = Math.Max(0, Math.Min(40, effectiveSkip));
             cycle.SetSkipPercent(effectiveSkip);
         }
 
@@ -1130,11 +1139,8 @@ internal sealed class FishingObserver : Form
         long? remaining = cycle.RemainingDelayMs(clock.ElapsedMilliseconds);
         int interval = remaining.HasValue ? (int)Math.Max(1L, Math.Min(100L, remaining.Value)) : 100;
         if (cycle.Phase == FishingPhase.WaitingForCast) interval = 15;
-
-        // Timer interval jitter
         interval += random.Next(-12, 13);
         if (interval < 5) interval = 5;
-
         if (timer.Interval != interval) timer.Interval = interval;
         switch (cycle.Phase)
         {
