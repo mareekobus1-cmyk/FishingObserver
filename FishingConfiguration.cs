@@ -53,4 +53,16 @@ public sealed class FishingConfiguration
     public int DoubleTapGapMaximumMs { get; set; } = 90;
     public int DoubleTapHoldMinimumMs { get; set; } = 30;
     public int DoubleTapHoldMaximumMs { get; set; } = 70;
+
+    public bool EnableMouseJitter { get; set; } = true;
+    public int MouseJitterIntervalMinMs { get; set; } = 20000;
+    public int MouseJitterIntervalMaxMs { get; set; } = 60000;
+    public int MouseJitterPixels { get; set; } = 4;
+
+    public double DistractionPauseChance { get; set; } = 0.015;
+    public int DistractionPauseMinMs { get; set; } = 800;
+    public int DistractionPauseMaxMs { get; set; } = 2800;
+
+    public double LongHoldChance { get; set; } = 0.02;
+    public double LongHoldMultiplier { get; set; } = 1.6;
 }

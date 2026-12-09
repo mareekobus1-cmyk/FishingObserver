@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -16,6 +15,7 @@ internal sealed class FishingObserver : Form
     private readonly ComboBox testMode = new ComboBox();
     private readonly FlowLayoutPanel testActions = new FlowLayoutPanel();
     private readonly FishingTestLog testLog;
+    private readonly FishingTestActions testActionsController;
     private readonly FishingConfiguration configuration;
     private DateTimeOffset? pendingTestStop;
     private bool ManualTest { get { return testMode.SelectedIndex == 1; } }
@@ -40,17 +40,15 @@ internal sealed class FishingObserver : Form
     private readonly DateTimePicker exitDuration = new DateTimePicker();
     private readonly NumericUpDown lureWait = new NumericUpDown();
     private Random random = new Random();
+    private readonly FishingInputTiming inputTiming;
+    private readonly FishingSessionController sessionController;
+    private readonly FishingObserverView view;
     private readonly Label status = new Label();
     private readonly Label counts = new Label();
-    private readonly Queue<string> keyHistory = new Queue<string>();
+    private readonly FishingKeypressHistory keypressHistory = new FishingKeypressHistory();
     private readonly Button historyButton = new Button();
     private long sessionStart;
-    private string lastKey, nextReelReason;
-    private int lastKeyHoldTarget, lastKeyHoldActual;
-    private Keys lastAutomatedKey;
-    private int automatedKeypresses;
-    private long totalKeyHoldMs;
-    private readonly List<int> keyHoldSamples = new List<int>();
+    private string nextReelReason;
     private readonly Timer timer = new Timer();
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private bool recordingKey;
@@ -58,7 +56,8 @@ internal sealed class FishingObserver : Form
     private Keys fishingKey = Keys.None;
     private FishingCycle cycle;
     private FishingVision vision;
-    private readonly FishingSound sound = new FishingSound();
+    private readonly FishingSoundController soundController;
+    private FishingSound sound { get { return soundController.Sound; } }
     private bool castKeyReleased;
     private FishingPlayback playback;
     private bool learning;
@@ -75,8 +74,8 @@ internal sealed class FishingObserver : Form
     private long lastActionTime;
     private int residualTensionCasts;
     private int residualTensionBonus;
-    private double attentionDrift;
-    private long lastAttentionUpdate;
+
+
 
     [STAThread]
     private static void Main()
@@ -107,14 +106,13 @@ internal sealed class FishingObserver : Form
     {
         this.referencePath = referencePath;
         this.configuration = configuration ?? throw new ArgumentNullException("configuration");
+        inputTiming = new FishingInputTiming(configuration, delegate { return random; });
+        sessionController = new FishingSessionController(configuration, delegate { return random; });
+        view = new FishingObserverView(settings, soundActions);
         testLog = new FishingTestLog(testLogDirectory);
-        sound.LoadBuiltIns();
-        string loadError = null;
-        if (referencePath != null && File.Exists(referencePath))
-        {
-            try { sound.SetPersonal(SoundPattern.Read(File.OpenRead(referencePath))); }
-            catch (Exception ex) { loadError = "Could not load your custom splash. " + ex.Message; }
-        }
+        testActionsController = new FishingTestActions(this, testLog, keypressHistory,
+            SetStatus, counts, historyButton);
+        soundController = new FishingSoundController(referencePath);
         Text = "Fishing Observer";
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(244, 248, 247);
@@ -172,13 +170,13 @@ internal sealed class FishingObserver : Form
         export.Click += delegate { ExportTestTimes(); };
         testActions.Controls.Add(export);
         var exportActions = new Button { Text = "Export keypresses…", AutoSize = true };
-        exportActions.Click += delegate { ExportKeypresses(); };
+        exportActions.Click += delegate { testActionsController.ExportKeypresses(); };
         testActions.Controls.Add(exportActions);
         var exportStatistics = new Button { Text = "Export statistics…", AutoSize = true };
-        exportStatistics.Click += delegate { ExportTimingStatistics(); };
+        exportStatistics.Click += delegate { testActionsController.ExportTimingStatistics(); };
         testActions.Controls.Add(exportStatistics);
         var replayActions = new Button { Text = "Replay keypresses…", AutoSize = true };
-        replayActions.Click += delegate { ReplayKeypresses(); };
+        replayActions.Click += delegate { testActionsController.ReplayKeypresses(); };
         testActions.Controls.Add(replayActions);
         var preview = new Button { Text = "Timing preview…", AutoSize = true };
         preview.Click += delegate { using (var dialog = new KeyTimingPreview()) dialog.ShowDialog(this); };
@@ -214,8 +212,8 @@ internal sealed class FishingObserver : Form
         settings.SetColumnSpan(keyButton, 2);
         settings.Controls.Add(new Label { Text = "Min", AutoSize = true }, 1, 2);
         settings.Controls.Add(new Label { Text = "Max", AutoSize = true }, 2, 2);
-        AddDelayRange(3, "Bite to reel (seconds)", reactionDelay, reactionMax, 0M, 2M, 0.25M, 0.50M, 0.05M, 2);
-        AddDelayRange(4, "Reel to recast (seconds)", recastDelay, recastMax, 0.3M, 8M, 1.0M, 2.0M, 0.1M, 1);
+        view.AddDelayRange(3, "Bite to reel (seconds)", reactionDelay, reactionMax, 0M, 2M, 0.25M, 0.50M, 0.05M, 2);
+        view.AddDelayRange(4, "Reel to recast (seconds)", recastDelay, recastMax, 0.3M, 8M, 1.0M, 2.0M, 0.1M, 1);
         settings.Controls.Add(new Label { Text = "Skip detected bite (%)", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 5);
         skipPercent.AccessibleName = "Chance to skip a detected bite, percent";
         skipPercent.Maximum = 100M;
@@ -225,11 +223,11 @@ internal sealed class FishingObserver : Form
         settings.Controls.Add(new Label { Text = "After (s)", AutoSize = true }, 1, 6);
         settings.Controls.Add(new Label { Text = "± (s)", AutoSize = true }, 2, 6);
         settings.Controls.Add(new Label { Text = "Retry a missed cast", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 7);
-        AddTimerField(recoveryAfter, "Missed cast retry, seconds", 2M, 3600M, 32M, 1, 7);
-        AddTimerField(recoverySpread, "Missed cast retry variation, seconds", 0M, recoveryAfter.Value - 2M, 1M, 2, 7);
+        view.AddTimerField(recoveryAfter, "Missed cast retry, seconds", 2M, 3600M, 32M, 1, 7);
+        view.AddTimerField(recoverySpread, "Missed cast retry variation, seconds", 0M, recoveryAfter.Value - 2M, 1M, 2, 7);
         recoveryAfter.ValueChanged += delegate { recoverySpread.Maximum = recoveryAfter.Value - 2M; };
         settings.Controls.Add(new Label { Text = "Maximum gap between casts (s)", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 8);
-        AddTimerField(maxCastGap, "Maximum time without a cast, seconds", 2M, 3600M, 35M, 1, 8);
+        view.AddTimerField(maxCastGap, "Maximum time without a cast, seconds", 2M, 3600M, 35M, 1, 8);
         retryWithoutBite.Text = "Retry silent casts after at least 31 seconds";
         retryWithoutBite.AutoSize = true;
         retryWithoutBite.Checked = true;
@@ -242,7 +240,7 @@ internal sealed class FishingObserver : Form
         settings.SetColumnSpan(autoLure, 3);
         var lureWaitLabel = new Label { Text = "Wait after F7 (seconds)", AutoSize = true, Anchor = AnchorStyles.Left };
         settings.Controls.Add(lureWaitLabel, 0, 11);
-        AddTimerField(lureWait, "Lure application wait in seconds", 5M, 60M, 6M, 1, 11);
+        view.AddTimerField(lureWait, "Lure application wait in seconds", 5M, 60M, 6M, 1, 11);
         lureWaitLabel.Enabled = lureWait.Enabled = false;
         autoLure.CheckedChanged += delegate {
             if (autoLure.Checked && fishingKey == Keys.F7)
@@ -280,9 +278,9 @@ internal sealed class FishingObserver : Form
             }
             else ReadyStatus();
         };
-        AddDelayRange(13, "Key hold duration (ms)", keyHoldMin, keyHoldMax, 0M, 2000M, 50M, 150M, 1M, 0);
+        view.AddDelayRange(13, "Key hold duration (ms)", keyHoldMin, keyHoldMax, 0M, 2000M, 50M, 150M, 1M, 0);
         settings.Controls.Add(new Label { Text = "Action timing jitter (± ms)", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 14);
-        AddTimerField(timingJitter, "Random timing jitter in milliseconds", 0M, 500M, 50M, 1, 14);
+        view.AddTimerField(timingJitter, "Random timing jitter in milliseconds", 0M, 500M, 50M, 1, 14);
         timingJitter.DecimalPlaces = 0;
         timingJitter.Increment = 1M;
         settings.Controls.Add(new Label { Text = "around selected delays", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 14);
@@ -303,9 +301,9 @@ internal sealed class FishingObserver : Form
         playbackOutput.DropDown += delegate { RefreshOutputs(); };
         soundActions.Controls.Add(playbackOutput);
         soundActions.SetFlowBreak(playbackOutput, true);
-        AddSoundAction("Test sound", BeginSoundTest);
-        AddSoundAction("Start in WoW", ArmSoundStart);
-        AddSoundAction("Import WAV…", ChooseReference);
+        view.AddSoundAction("Test sound", BeginSoundTest);
+        view.AddSoundAction("Start in WoW", ArmSoundStart);
+        view.AddSoundAction("Import WAV…", ChooseReference);
         learnButton.Text = "Learn with F8";
         learnButton.AutoSize = true;
         learnButton.Click += delegate { BeginLearning(); };
@@ -334,7 +332,7 @@ internal sealed class FishingObserver : Form
         historyButton.Margin = stopButton.Margin;
         historyButton.Enabled = false;
         historyButton.Click += delegate {
-            MessageBox.Show(this, String.Join(Environment.NewLine, keyHistory.ToArray()), "Recent keypresses",
+            MessageBox.Show(this, String.Join(Environment.NewLine, keypressHistory.GetEntries()), "Recent keypresses",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
         sessionActions.Controls.Add(historyButton);
@@ -349,42 +347,7 @@ internal sealed class FishingObserver : Form
             ReadyStatus();
         };
         cue.SelectedIndex = sound.HasTemplate ? 1 : 0;
-        if (loadError != null) SetStatus(loadError);
-    }
-
-    private void UpdateAttention(long now)
-    {
-        if (now - lastAttentionUpdate < configuration.AttentionUpdateIntervalMs) return;
-        lastAttentionUpdate = now;
-        attentionDrift = attentionDrift * configuration.AttentionSmoothing
-            + (random.NextDouble() - 0.5) * configuration.AttentionDriftRange;
-        attentionDrift = Math.Max(-configuration.AttentionDriftLimit,
-            Math.Min(configuration.AttentionDriftLimit, attentionDrift));
-    }
-
-    private int SampleHumanHold(int minimum, int maximum)
-    {
-        if (minimum >= maximum) return minimum;
-        double mean = Math.Log((minimum + maximum) * 0.5);
-        double sample;
-        int guard = 0;
-        do
-        {
-            double u1 = 1.0 - random.NextDouble();
-            double u2 = 1.0 - random.NextDouble();
-            double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-            sample = Math.Exp(mean + configuration.HumanHoldSigma * z);
-            guard++;
-        } while ((sample < minimum || sample > maximum) && guard < 30);
-        if (guard >= 30) return random.Next(minimum, maximum + 1);
-        return (int)Math.Round(sample);
-    }
-
-    private void AddSoundAction(string label, Action action)
-    {
-        var button = new Button { Text = label, AutoSize = true };
-        button.Click += delegate { action(); };
-        soundActions.Controls.Add(button);
+        if (soundController.LoadError != null) SetStatus(soundController.LoadError);
     }
 
     private void ChooseReference()
@@ -400,205 +363,19 @@ internal sealed class FishingObserver : Form
         }
     }
 
-    private void ExportTimingStatistics()
-    {
-        int minimum;
-        int maximum;
-        double average;
-        double standardDeviation;
-        if (!TryGetHoldStatistics(out minimum, out maximum, out average, out standardDeviation))
-        {
-            SetStatus("There are no measured keypresses to export yet.");
-            return;
-        }
-        using (var dialog = new SaveFileDialog
-        {
-            Title = "Export keypress timing statistics (UTC)",
-            Filter = "CSV files (*.csv)|*.csv",
-            FileName = "keypress-statistics.csv",
-            DefaultExt = "csv"
-        })
-        {
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            try
-            {
-                using (StreamWriter writer = new StreamWriter(dialog.FileName, false, new System.Text.UTF8Encoding(false)))
-                {
-                    writer.WriteLine("keypress_count,min_actual_hold_ms,max_actual_hold_ms,average_actual_hold_ms,standard_deviation_ms");
-                    writer.WriteLine(keyHoldSamples.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ","
-                        + minimum.ToString(System.Globalization.CultureInfo.InvariantCulture) + ","
-                        + maximum.ToString(System.Globalization.CultureInfo.InvariantCulture) + ","
-                        + average.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + ","
-                        + standardDeviation.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-                }
-                SetStatus("Exported keypress timing statistics.");
-            }
-            catch (Exception ex) { SetStatus("Could not export timing statistics. " + ex.Message); }
-        }
-    }
-
-    private bool TryGetHoldStatistics(out int minimum, out int maximum, out double average, out double standardDeviation)
-    {
-        minimum = maximum = 0;
-        average = standardDeviation = 0;
-        if (keyHoldSamples.Count == 0) return false;
-        minimum = maximum = keyHoldSamples[0];
-        double total = 0;
-        foreach (int sample in keyHoldSamples)
-        {
-            minimum = Math.Min(minimum, sample);
-            maximum = Math.Max(maximum, sample);
-            total += sample;
-        }
-        average = total / keyHoldSamples.Count;
-        double variance = 0;
-        foreach (int sample in keyHoldSamples)
-        {
-            double difference = sample - average;
-            variance += difference * difference;
-        }
-        standardDeviation = Math.Sqrt(variance / keyHoldSamples.Count);
-        return true;
-    }
-
-    private void ReplayKeypresses()
-    {
-        using (var dialog = new OpenFileDialog
-        {
-            Title = "Choose a Fishing Observer keypress export",
-            Filter = "CSV files (*.csv)|*.csv",
-            CheckFileExists = true,
-            Multiselect = false
-        })
-        {
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            try
-            {
-                List<FishingReplayRecord> records = FishingReplayRecord.Load(dialog.FileName);
-                keyHistory.Clear();
-                automatedKeypresses = 0;
-                totalKeyHoldMs = 0;
-                keyHoldSamples.Clear();
-                DateTimeOffset firstAction = records[0].ActionUtc;
-                foreach (FishingReplayRecord record in records)
-                {
-                    lastAutomatedKey = record.Key;
-                    lastKeyHoldTarget = record.TargetHoldMs;
-                    lastKeyHoldActual = record.ActualHoldMs;
-                    automatedKeypresses++;
-                    totalKeyHoldMs += record.ActualHoldMs;
-                    keyHoldSamples.Add(record.ActualHoldMs);
-                    string elapsed = (record.ActionUtc - firstAction).TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-                    string key = new KeysConverter().ConvertToString(record.Key);
-                    lastKey = elapsed + " s    " + key + " held " + record.ActualHoldMs
-                        + " ms (target " + record.TargetHoldMs + " ms) [" + record.Mode + "]    " + record.Reason;
-                    if (keyHistory.Count == 12) keyHistory.Dequeue();
-                    keyHistory.Enqueue(lastKey);
-                }
-                historyButton.Enabled = true;
-                counts.Text = "Replayed keypresses  " + automatedKeypresses
-                    + "     ·     Average hold  " + (totalKeyHoldMs / (double)automatedKeypresses).ToString("0") + " ms";
-                SetStatus("Replay complete.");
-            }
-            catch (Exception ex) { SetStatus("Could not replay keypresses. " + ex.Message); }
-        }
-    }
-
-    private void ExportKeypresses()
-    {
-        using (var dialog = new SaveFileDialog
-        {
-            Title = "Export automated keypresses (UTC)",
-            Filter = "CSV files (*.csv)|*.csv",
-            FileName = "session-keypresses.csv",
-            DefaultExt = "csv"
-        })
-        {
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            try
-            {
-                testLog.ExportActions(dialog.FileName);
-                SetStatus("Exported automated keypresses with target and actual hold durations.");
-            }
-            catch (Exception ex) { SetStatus("Could not export keypresses. " + ex.Message); }
-        }
-    }
-
     private void RefreshOutputs()
     {
-        var previous = playbackOutput.SelectedItem as FishingPlayback.Output;
-        FishingPlayback.Output[] available;
-        try { available = FishingPlayback.GetOutputs(); }
-        catch (Exception ex) { SetStatus("Could not list Windows outputs. " + ex.Message); return; }
-        playbackOutput.BeginUpdate();
-        try
-        {
-            playbackOutput.Items.Clear();
-            playbackOutput.Items.Add("Windows default");
-            int selected = 0;
-            foreach (var output in available)
-            {
-                int index = playbackOutput.Items.Add(output);
-                if (previous != null && output.Id == previous.Id) selected = index;
-            }
-            if (previous != null && selected == 0) selected = playbackOutput.Items.Add(previous);
-            playbackOutput.SelectedIndex = selected;
-        }
-        finally { playbackOutput.EndUpdate(); }
+        soundController.RefreshOutputs(playbackOutput, SetStatus);
     }
 
     private FishingPlayback OpenPlayback()
     {
-        var output = playbackOutput.SelectedItem as FishingPlayback.Output;
-        return new FishingPlayback(sound.Feed, output == null ? null : output.Id);
+        return soundController.OpenPlayback(playbackOutput);
     }
 
     private void ImportReference(string path)
     {
-        try
-        {
-            SoundPattern pattern = SplashReference.Load(path).CreateMatcher().Personal;
-            if (referencePath != null) pattern.Save(referencePath);
-            sound.SetPersonal(pattern);
-            UpdateGuide();
-            SetStatus("Custom splash saved. Click Test sound to check it.");
-        }
-        catch (Exception ex) { SetStatus("Could not import this reference. " + ex.Message); }
-    }
-
-    private void AddTimerField(NumericUpDown field, string name, decimal minimum, decimal maximum,
-        decimal value, int column, int row)
-    {
-        field.AccessibleName = name;
-        field.Minimum = minimum;
-        field.Maximum = maximum;
-        field.DecimalPlaces = 1;
-        field.Increment = 0.5M;
-        field.Value = value;
-        field.Width = 85;
-        settings.Controls.Add(field, column, row);
-    }
-
-    private void AddDelayRange(int row, string label, NumericUpDown low, NumericUpDown high,
-        decimal limitLow, decimal limitHigh, decimal initialLow, decimal initialHigh, decimal step, int precision)
-    {
-        settings.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
-        foreach (NumericUpDown field in new[] { low, high })
-        {
-            field.DecimalPlaces = precision;
-            field.Increment = step;
-            field.Minimum = limitLow;
-            field.Maximum = limitHigh;
-            field.Width = 85;
-        }
-        low.Value = initialLow;
-        high.Value = initialHigh;
-        low.AccessibleName = label + " minimum";
-        high.AccessibleName = label + " maximum";
-        low.ValueChanged += delegate { if (low.Value > high.Value) high.Value = low.Value; };
-        high.ValueChanged += delegate { if (high.Value < low.Value) low.Value = high.Value; };
-        settings.Controls.Add(low, 1, row);
-        settings.Controls.Add(high, 2, row);
+        soundController.ImportReference(path, UpdateGuide, SetStatus);
     }
 
     private void SetStatus(string text)
@@ -878,35 +655,29 @@ internal sealed class FishingObserver : Form
                 Point mouse = Cursor.Position;
                 if (!client.Contains(mouse)) { SetStatus("Point at the bobber inside the WoW window, then press F8."); return; }
                 using (Bitmap frame = FishingWindows.Capture(client))
-                    vision = new FishingVision(frame, new Point(mouse.X - client.Left, mouse.Y - client.Top));
+                    vision = sessionController.CreateVision(frame, new Point(mouse.X - client.Left, mouse.Y - client.Top));
             }
             if (fixedSeed.Checked)
                 random = new Random((int)seedValue.Value);
             else
                 random = new Random();
-            cycle = new FishingCycle((int)(reactionDelay.Value * 1000), (int)(reactionMax.Value * 1000),
-                (int)(recastDelay.Value * 1000), (int)(recastMax.Value * 1000), (int)skipPercent.Value, random,
+            cycle = sessionController.CreateCycle((int)(reactionDelay.Value * 1000), (int)(reactionMax.Value * 1000),
+                (int)(recastDelay.Value * 1000), (int)(recastMax.Value * 1000), (int)skipPercent.Value,
                 castTimeoutMs: (int)(recoveryAfter.Value * 1000), castVariationMs: (int)(recoverySpread.Value * 1000),
                 maxCastGapMs: (int)(maxCastGap.Value * 1000), guardSoundRecovery: SoundMode,
-                allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value,
-                configuration: configuration);
+                 allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value);
             if (autoLure.Checked)
                 cycle.ConfigureLure(() => PressAutomaticKey(Keys.F7), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
                 cycle.ConfigureSessionExit(() => PressAutomaticKey(Keys.F10), exitDuration.Value.TimeOfDay);
             if (!SoundMode) cycle.ConfigureMarkedBobber(CaptureBeforeCast);
-            keyHistory.Clear();
-            automatedKeypresses = 0;
-            totalKeyHoldMs = 0;
-            keyHoldSamples.Clear();
+            keypressHistory.Clear();
             lastWaitMs = 0;
             lastActionTime = clock.ElapsedMilliseconds;
             residualTensionCasts = 0;
             residualTensionBonus = 0;
-            attentionDrift = 0;
-            lastAttentionUpdate = clock.ElapsedMilliseconds;
+            inputTiming.ResetAttention(clock.ElapsedMilliseconds);
             historyButton.Enabled = false;
-            lastKey = null;
             nextReelReason = markedBite ? "Reel after manually marked bite" : null;
             cycle.InputSent += RecordKeypress;
             sessionStart = clock.ElapsedMilliseconds;
@@ -932,82 +703,18 @@ internal sealed class FishingObserver : Form
 
     private bool PressAutomaticKey(Keys key)
     {
-        int minimum = (int)keyHoldMin.Value;
-        int maximum = (int)keyHoldMax.Value;
-
-        // Weaker, slower session arc
-        double arc = 1.0 + Math.Min(configuration.SessionArcMaximum,
-            (clock.ElapsedMilliseconds - sessionStart) / configuration.SessionArcDurationMs);
-        int fatMin = (int)(minimum * arc);
-        int fatMax = (int)(maximum * arc);
-        if (fatMin > fatMax) fatMax = fatMin;
-
-        bool isReel = key == fishingKey && cycle != null &&
-                      (cycle.Phase == FishingPhase.WaitingToReel || cycle.Phase == FishingPhase.SkippedBite);
-        bool isLure = key == Keys.F7;
-        bool isRecast = key == fishingKey && cycle != null && cycle.Phase == FishingPhase.WaitingToRecast;
-
-        if (isReel)
+        FishingInputResult result = inputTiming.Press(key, game, fishingKey,
+            cycle == null ? FishingPhase.Stopped : cycle.Phase,
+            (int)keyHoldMin.Value, (int)keyHoldMax.Value,
+            clock.ElapsedMilliseconds - sessionStart, lastWaitMs);
+        if (result.Sent)
         {
-            fatMin = (int)(fatMin * configuration.ReelMinimumMultiplier);
-            fatMax = (int)(fatMax * configuration.ReelMaximumMultiplier);
-        }
-        else if (isLure)
-        {
-            fatMin = (int)(fatMin * configuration.LureMinimumMultiplier);
-            fatMax = (int)(fatMax * configuration.LureMaximumMultiplier);
-        }
-        else if (isRecast)
-        {
-            fatMin = (int)(fatMin * configuration.RecastMinimumMultiplier);
-            fatMax = (int)(fatMax * configuration.RecastMaximumMultiplier);
-        }
-
-        double waitBias = 0.0;
-        if (lastWaitMs > configuration.WaitBiasThresholdMs)
-            waitBias = Math.Min(configuration.WaitBiasMaximum,
-                (lastWaitMs - configuration.WaitBiasThresholdMs) / configuration.WaitBiasDurationMs);
-
-        int holdMs = SampleHumanHold(fatMin, fatMax);
-        holdMs = (int)(holdMs * (1.0 + waitBias));
-        holdMs = Math.Max(fatMin, Math.Min(fatMax, holdMs));
-
-        // Longer micro-hesitation range
-        if (isReel && random.NextDouble() < configuration.MicroHesitationChance)
-        {
-            int micro = random.Next(configuration.MicroHesitationMinimumMs,
-                configuration.MicroHesitationMaximumMs + 1);
-            System.Threading.Thread.Sleep(micro);
-        }
-
-        int actualHoldMs;
-        bool sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
-
-        lastAutomatedKey = key;
-        lastKeyHoldTarget = holdMs;
-        lastKeyHoldActual = actualHoldMs;
-        if (sent)
-        {
-            automatedKeypresses++;
-            totalKeyHoldMs += actualHoldMs;
-            keyHoldSamples.Add(actualHoldMs);
+            keypressHistory.RecordMeasurement(result.Key, result.TargetHoldMs, result.ActualHoldMs);
             long now = clock.ElapsedMilliseconds;
-            if (lastActionTime > 0)
-                lastWaitMs = now - lastActionTime;
+            if (lastActionTime > 0) lastWaitMs = now - lastActionTime;
             lastActionTime = now;
-
-            // Double-tap chance raised to 3 %
-            if (key == fishingKey && random.NextDouble() < configuration.DoubleTapChance)
-            {
-                int gap = random.Next(configuration.DoubleTapGapMinimumMs,
-                    configuration.DoubleTapGapMaximumMs + 1);
-                System.Threading.Thread.Sleep(gap);
-                int dummy;
-                FishingWindows.PressKey(game, key, random.Next(configuration.DoubleTapHoldMinimumMs,
-                    configuration.DoubleTapHoldMaximumMs + 1), out dummy);
-            }
         }
-        return sent;
+        return result.Sent;
     }
 
     private void CaptureBeforeCast()
@@ -1060,12 +767,12 @@ internal sealed class FishingObserver : Form
                 cycle.ApplyResidualTension(random.Next(80, 220), 2);
         }
 
-        string key = new KeysConverter().ConvertToString(lastAutomatedKey);
-        lastKey = ((now - sessionStart) / 1000.0).ToString("0.0") + " s    " + key
-            + " held " + lastKeyHoldActual + " ms (target " + lastKeyHoldTarget + " ms)    " + reason;
-        testLog.RecordAction(DateTimeOffset.UtcNow, key, lastKeyHoldTarget, lastKeyHoldActual, reason);
-        if (keyHistory.Count == 12) keyHistory.Dequeue();
-        keyHistory.Enqueue(lastKey);
+        string key = new KeysConverter().ConvertToString(keypressHistory.LastKey);
+        string lastKey = ((now - sessionStart) / 1000.0).ToString("0.0") + " s    " + key
+            + " held " + keypressHistory.LastActualHoldMs + " ms (target " + keypressHistory.LastTargetHoldMs + " ms)    " + reason;
+        testLog.RecordAction(DateTimeOffset.UtcNow, key, keypressHistory.LastTargetHoldMs,
+            keypressHistory.LastActualHoldMs, reason);
+        keypressHistory.AddEntry(lastKey);
         historyButton.Enabled = true;
     }
 
@@ -1097,7 +804,7 @@ internal sealed class FishingObserver : Form
         }
         if (ManualTest) return;
 
-        UpdateAttention(clock.ElapsedMilliseconds);
+        inputTiming.UpdateAttention(clock.ElapsedMilliseconds);
 
         if (cycle != null)
         {
@@ -1110,7 +817,7 @@ internal sealed class FishingObserver : Form
                 effectiveSkip += residualTensionBonus;
                 residualTensionCasts--;
             }
-            effectiveSkip = (int)(effectiveSkip * (1.0 + attentionDrift));
+            effectiveSkip = (int)(effectiveSkip * (1.0 + inputTiming.AttentionDrift));
             effectiveSkip = Math.Max(0, Math.Min(40, effectiveSkip));
             cycle.SetSkipPercent(effectiveSkip);
         }
@@ -1193,8 +900,8 @@ internal sealed class FishingObserver : Form
         int maximum;
         double average;
         double standardDeviation;
-        if (TryGetHoldStatistics(out minimum, out maximum, out average, out standardDeviation))
-            summary += Environment.NewLine + "Automated keypresses  " + automatedKeypresses
+        if (keypressHistory.TryGetStatistics(out minimum, out maximum, out average, out standardDeviation))
+            summary += Environment.NewLine + "Automated keypresses  " + keypressHistory.AutomatedKeypresses
                 + "     ·     Hold min/max  " + minimum + "/" + maximum + " ms"
                 + "     ·     Average  " + average.ToString("0") + " ms"
                 + "     ·     Std dev  " + standardDeviation.ToString("0") + " ms";
@@ -1205,7 +912,7 @@ internal sealed class FishingObserver : Form
                 ? Environment.NewLine + "F10 exit in " + TimeSpan.FromSeconds(Math.Ceiling(left.Value / 1000.0)).ToString(@"hh\:mm\:ss")
                 : Environment.NewLine + "F10 timer starts with your first cast.";
         }
-        if (lastKey != null) summary += Environment.NewLine + "Last key   " + lastKey;
+        if (keypressHistory.LastEntry != null) summary += Environment.NewLine + "Last key   " + keypressHistory.LastEntry;
         if (counts.Text != summary) counts.Text = summary;
     }
 
