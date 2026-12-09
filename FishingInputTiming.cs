@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows.Forms;
 
 internal sealed class FishingInputTiming
@@ -7,6 +8,7 @@ internal sealed class FishingInputTiming
     private readonly Func<Random> random;
     private double attentionDrift;
     private long lastAttentionUpdate;
+    private readonly Queue<int> recentHolds = new Queue<int>();
     internal double AttentionDrift { get { return attentionDrift; } }
 
     internal FishingInputTiming(FishingConfiguration configuration, Func<Random> random)
@@ -19,6 +21,7 @@ internal sealed class FishingInputTiming
     {
         attentionDrift = 0;
         lastAttentionUpdate = now;
+        recentHolds.Clear();
     }
 
     internal void UpdateAttention(long now)
@@ -32,7 +35,7 @@ internal sealed class FishingInputTiming
     }
 
     internal FishingInputResult Press(Keys key, IntPtr game, Keys fishingKey, FishingPhase phase,
-        int minimum, int maximum, long sessionElapsedMs, long lastWaitMs)
+        int minimum, int maximum, long sessionElapsedMs, long lastWaitMs, Action<string, string> log)
     {
         Random source = random();
         double arc = 1.0 + Math.Min(configuration.SessionArcMaximum,
@@ -70,19 +73,54 @@ internal sealed class FishingInputTiming
         holdMs = (int)(holdMs * (1.0 + waitBias));
         holdMs = Math.Max(fatMin, Math.Min(fatMax, holdMs));
 
+        // Higher-order correlation
+        if (recentHolds.Count >= 2)
+        {
+            int[] arr = recentHolds.ToArray();
+            int prev = arr[arr.Length - 1];
+            int prev2 = arr[arr.Length - 2];
+            holdMs = (int)(holdMs * 0.70 + prev * 0.20 + prev2 * 0.10);
+            holdMs = Math.Max(fatMin, Math.Min(fatMax, holdMs));
+        }
+        if (recentHolds.Count == 5) recentHolds.Dequeue();
+        recentHolds.Enqueue(holdMs);
+
         if (isReel && source.NextDouble() < configuration.MicroHesitationChance)
-            System.Threading.Thread.Sleep(source.Next(configuration.MicroHesitationMinimumMs,
-                configuration.MicroHesitationMaximumMs + 1));
+        {
+            int micro = source.Next(configuration.MicroHesitationMinimumMs, configuration.MicroHesitationMaximumMs + 1);
+            System.Threading.Thread.Sleep(micro);
+            if (log != null) log("micro_hesitation", micro.ToString());
+        }
+
+        if (isReel && source.NextDouble() < configuration.DistractionPauseChance)
+        {
+            int pause = source.Next(configuration.DistractionPauseMinMs, configuration.DistractionPauseMaxMs + 1);
+            System.Threading.Thread.Sleep(pause);
+            if (log != null) log("distraction_pause", pause.ToString());
+        }
+
+        if (source.NextDouble() < configuration.LongHoldChance)
+        {
+            holdMs = (int)(holdMs * configuration.LongHoldMultiplier);
+            if (log != null) log("long_hold", holdMs.ToString());
+        }
 
         int actualHoldMs;
         bool sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
-        if (sent && key == fishingKey && source.NextDouble() < configuration.DoubleTapChance)
+        if (sent)
         {
-            System.Threading.Thread.Sleep(source.Next(configuration.DoubleTapGapMinimumMs,
-                configuration.DoubleTapGapMaximumMs + 1));
-            int dummy;
-            FishingWindows.PressKey(game, key, source.Next(configuration.DoubleTapHoldMinimumMs,
-                configuration.DoubleTapHoldMaximumMs + 1), out dummy);
+            string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : "other";
+            if (log != null) log("keypress", key + "," + holdMs + "," + actualHoldMs + "," + kind);
+
+            if (key == fishingKey && source.NextDouble() < configuration.DoubleTapChance)
+            {
+                int gap = source.Next(configuration.DoubleTapGapMinimumMs, configuration.DoubleTapGapMaximumMs + 1);
+                System.Threading.Thread.Sleep(gap);
+                int dummy;
+                FishingWindows.PressKey(game, key, source.Next(configuration.DoubleTapHoldMinimumMs,
+                    configuration.DoubleTapHoldMaximumMs + 1), out dummy);
+                if (log != null) log("double_tap", gap.ToString());
+            }
         }
         return new FishingInputResult(sent, key, holdMs, actualHoldMs);
     }

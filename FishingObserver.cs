@@ -74,6 +74,8 @@ internal sealed class FishingObserver : Form
     private long lastActionTime;
     private int residualTensionCasts;
     private int residualTensionBonus;
+    private FishingSessionLog sessionLog;
+    private long nextMouseJitterAt;
 
 
 
@@ -666,6 +668,11 @@ internal sealed class FishingObserver : Form
                 castTimeoutMs: (int)(recoveryAfter.Value * 1000), castVariationMs: (int)(recoverySpread.Value * 1000),
                 maxCastGapMs: (int)(maxCastGap.Value * 1000), guardSoundRecovery: SoundMode,
                  allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value);
+            sessionLog = new FishingSessionLog(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Fishing Observer", "Sessions"));
+            nextMouseJitterAt = clock.ElapsedMilliseconds + random.Next(
+                configuration.MouseJitterIntervalMinMs, configuration.MouseJitterIntervalMaxMs + 1);
             if (autoLure.Checked)
                 cycle.ConfigureLure(() => PressAutomaticKey(Keys.F7), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
@@ -706,7 +713,7 @@ internal sealed class FishingObserver : Form
         FishingInputResult result = inputTiming.Press(key, game, fishingKey,
             cycle == null ? FishingPhase.Stopped : cycle.Phase,
             (int)keyHoldMin.Value, (int)keyHoldMax.Value,
-            clock.ElapsedMilliseconds - sessionStart, lastWaitMs);
+            clock.ElapsedMilliseconds - sessionStart, lastWaitMs, sessionLog.Write);
         if (result.Sent)
         {
             keypressHistory.RecordMeasurement(result.Key, result.TargetHoldMs, result.ActualHoldMs);
@@ -805,6 +812,23 @@ internal sealed class FishingObserver : Form
         if (ManualTest) return;
 
         inputTiming.UpdateAttention(clock.ElapsedMilliseconds);
+
+        if (configuration.EnableMouseJitter && cycle != null && cycle.Phase == FishingPhase.Watching)
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (now >= nextMouseJitterAt)
+            {
+                int dx = random.Next(-configuration.MouseJitterPixels, configuration.MouseJitterPixels + 1);
+                int dy = random.Next(-configuration.MouseJitterPixels, configuration.MouseJitterPixels + 1);
+                if (dx != 0 || dy != 0)
+                {
+                    Cursor.Position = new Point(Cursor.Position.X + dx, Cursor.Position.Y + dy);
+                    if (sessionLog != null) sessionLog.Write("mouse_jitter", dx + "," + dy);
+                }
+                nextMouseJitterAt = now + random.Next(configuration.MouseJitterIntervalMinMs,
+                    configuration.MouseJitterIntervalMaxMs + 1);
+            }
+        }
 
         if (cycle != null)
         {
@@ -936,6 +960,7 @@ internal sealed class FishingObserver : Form
             playback.Dispose();
             playback = null;
         }
+        if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
         castKeyReleased = false;
         sound.ResetListening();
         if (cycle != null) { cycle.Stop(); ShowCounts(); }
@@ -953,6 +978,7 @@ internal sealed class FishingObserver : Form
             MessageBox.Show(this, "The stop time could not be saved. This session will be excluded from the times export.",
                 "Test session", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         testLog.Dispose();
+        if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
         timer.Dispose();
         base.OnFormClosing(e);
     }
