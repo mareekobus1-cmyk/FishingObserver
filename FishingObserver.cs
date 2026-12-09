@@ -71,6 +71,9 @@ internal sealed class FishingObserver : Form
     private Rectangle client;
 
     private long lastWaitMs;
+    private long lastActionTime;
+    private int residualTensionCasts;
+    private int residualTensionBonus;
 
     [STAThread]
     private static void Main()
@@ -335,6 +338,25 @@ internal sealed class FishingObserver : Form
         };
         cue.SelectedIndex = sound.HasTemplate ? 1 : 0;
         if (loadError != null) SetStatus(loadError);
+    }
+
+    private int SampleHumanHold(int minimum, int maximum)
+    {
+        if (minimum >= maximum) return minimum;
+        double mean = Math.Log((minimum + maximum) * 0.5);
+        const double sigma = 0.28;
+        double sample;
+        int guard = 0;
+        do
+        {
+            double u1 = 1.0 - random.NextDouble();
+            double u2 = 1.0 - random.NextDouble();
+            double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            sample = Math.Exp(mean + sigma * z);
+            guard++;
+        } while ((sample < minimum || sample > maximum) && guard < 30);
+        if (guard >= 30) return random.Next(minimum, maximum + 1);
+        return (int)Math.Round(sample);
     }
 
     private void AddSoundAction(string label, Action action)
@@ -856,6 +878,9 @@ internal sealed class FishingObserver : Form
             totalKeyHoldMs = 0;
             keyHoldSamples.Clear();
             lastWaitMs = 0;
+            lastActionTime = clock.ElapsedMilliseconds;
+            residualTensionCasts = 0;
+            residualTensionBonus = 0;
             historyButton.Enabled = false;
             lastKey = null;
             nextReelReason = markedBite ? "Reel after manually marked bite" : null;
@@ -886,13 +911,11 @@ internal sealed class FishingObserver : Form
         int minimum = (int)keyHoldMin.Value;
         int maximum = (int)keyHoldMax.Value;
 
-        // Session arc widens hold range over time
         double arc = 1.0 + Math.Min(0.40, (clock.ElapsedMilliseconds - sessionStart) / 4200000.0);
         int fatMin = (int)(minimum * arc);
         int fatMax = (int)(maximum * arc);
         if (fatMin > fatMax) fatMax = fatMin;
 
-        // Action-specific profiles
         bool isReel = key == fishingKey && cycle != null &&
                       (cycle.Phase == FishingPhase.WaitingToReel || cycle.Phase == FishingPhase.SkippedBite);
         bool isLure = key == Keys.F7;
@@ -908,20 +931,26 @@ internal sealed class FishingObserver : Form
             fatMax = (int)(fatMax * 1.25);
         }
 
-        // Wait-dependent bias
         double waitBias = 0.0;
         if (lastWaitMs > 2800)
             waitBias = Math.Min(0.22, (lastWaitMs - 2800) / 14000.0);
 
-        int holdMs = fatMin == fatMax ? fatMin : random.Next(fatMin, fatMax + 1);
+        int holdMs = SampleHumanHold(fatMin, fatMax);
         holdMs = (int)(holdMs * (1.0 + waitBias));
         holdMs = Math.Max(fatMin, Math.Min(fatMax, holdMs));
 
-        // Micro-hesitation before a reel
         if (isReel && random.NextDouble() < 0.16)
         {
             int micro = random.Next(70, 280);
             System.Threading.Thread.Sleep(micro);
+        }
+
+        // Early reel: 4% chance to shorten reaction
+        if (isReel && random.NextDouble() < 0.04 && cycle != null)
+        {
+            // This is a soft signal; actual shortening happens via cycle if exposed,
+            // otherwise just proceed with slightly shorter hold as a proxy.
+            holdMs = (int)(holdMs * (0.70 + random.NextDouble() * 0.15));
         }
 
         int actualHoldMs;
@@ -935,6 +964,18 @@ internal sealed class FishingObserver : Form
             automatedKeypresses++;
             totalKeyHoldMs += actualHoldMs;
             keyHoldSamples.Add(actualHoldMs);
+            long now = clock.ElapsedMilliseconds;
+            if (lastActionTime > 0)
+                lastWaitMs = now - lastActionTime;
+            lastActionTime = now;
+
+            // Rare double-tap
+            if (key == fishingKey && random.NextDouble() < 0.015)
+            {
+                int gap = random.Next(40, 91);
+                System.Threading.Thread.Sleep(gap);
+                FishingWindows.PressKey(game, key, random.Next(30, 70), out _);
+            }
         }
         return sent;
     }
@@ -981,6 +1022,13 @@ internal sealed class FishingObserver : Form
             reason = flavours[random.Next(flavours.Length)];
         }
 
+        // Post-skip residual tension
+        if (reason.Contains("skipped") || reason.Contains("timeout") || reason.Contains("Retry"))
+        {
+            residualTensionCasts = 2;
+            residualTensionBonus = random.Next(5, 11);
+        }
+
         string key = new KeysConverter().ConvertToString(lastAutomatedKey);
         lastKey = ((now - sessionStart) / 1000.0).ToString("0.0") + " s    " + key
             + " held " + lastKeyHoldActual + " ms (target " + lastKeyHoldTarget + " ms)    " + reason;
@@ -1018,13 +1066,17 @@ internal sealed class FishingObserver : Form
         }
         if (ManualTest) return;
 
-        // Session arc on skip chance
         if (cycle != null)
         {
             long sessionMs = clock.ElapsedMilliseconds - sessionStart;
             int effectiveSkip = (int)skipPercent.Value;
             if (sessionMs > 12 * 60 * 1000)
                 effectiveSkip = Math.Min(28, effectiveSkip + (int)((sessionMs - 12 * 60 * 1000) / 180000));
+            if (residualTensionCasts > 0)
+            {
+                effectiveSkip += residualTensionBonus;
+                residualTensionCasts--;
+            }
             cycle.SetSkipPercent(effectiveSkip);
         }
 
@@ -1078,6 +1130,11 @@ internal sealed class FishingObserver : Form
         long? remaining = cycle.RemainingDelayMs(clock.ElapsedMilliseconds);
         int interval = remaining.HasValue ? (int)Math.Max(1L, Math.Min(100L, remaining.Value)) : 100;
         if (cycle.Phase == FishingPhase.WaitingForCast) interval = 15;
+
+        // Timer interval jitter
+        interval += random.Next(-12, 13);
+        if (interval < 5) interval = 5;
+
         if (timer.Interval != interval) timer.Interval = interval;
         switch (cycle.Phase)
         {
