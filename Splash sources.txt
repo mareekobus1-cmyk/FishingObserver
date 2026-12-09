@@ -1,0 +1,22 @@
+The four FishBite.*.pattern files are spectral comparisons used by the Windows
+observer. Build.cmd embeds them in the executable so it works offline.
+
+WoW Forever FishBite sound kit 3355
+https://www.wowhead.com/forever/sound=3355/fishbite
+
+Game file ID    Sound name
+569816          FishBite
+569285          FishingBobber_ver2_1
+568970          FishingBobber_ver2_2
+569044          FishingBobber_ver2_3
+
+The source audio is by Blizzard Entertainment. Each bite reference includes
+eight short timing alignments for comparing the onset of the splash. Each
+signature has a duration and 56 normalized spectral values. Source audio is
+available through the catalog. The observer starts its timer from the player's
+manual fishing key in WoW. A separate casting effect, sound kit 3354 (file
+569807), was used in offline tests for false bite matches.
+
+To check playback manually in WoW, use Test sound in the observer and enter
+/run PlaySoundFile(569816, "SFX")
+in game chat. Substitute another file ID from the table to test a variant.
