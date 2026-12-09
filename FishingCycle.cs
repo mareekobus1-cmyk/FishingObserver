@@ -158,24 +158,24 @@ public sealed class FishingCycle
         {
             if (!pressExitKey())
             {
-                StopReason = "Session timer elapsed. Fishing stopped. F10 could not be sent to WoW.";
+                StopReason = "Session timer elapsed. Fishing stopped. F4 could not be sent to WoW.";
                 return true;
             }
         }
         catch (Exception ex)
         {
-            StopReason = "Session timer elapsed. Fishing stopped. F10 could not be sent. " + ex.Message;
+            StopReason = "Session timer elapsed. Fishing stopped. F4 could not be sent. " + ex.Message;
             return true;
         }
-        StopReason = "Session timer elapsed. Fishing stopped and F10 was sent to WoW.";
-        ReportInput(nowMs, "Exit macro (F10)");
+        StopReason = "Session timer elapsed. Fishing stopped and F4 was sent to WoW.";
+        ReportInput(nowMs, "Exit macro (F4)");
         return true;
     }
 
     private void StopForNewMark(string reason)
     {
         Stop();
-        StopReason = reason + " Point at your bobber and press F8 after your next manual cast.";
+        StopReason = reason + " Point at your bobber and press F2 after your next manual cast.";
     }
 
     private void ScheduleNextLure(long nowMs)

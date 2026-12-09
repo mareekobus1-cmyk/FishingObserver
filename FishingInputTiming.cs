@@ -9,7 +9,13 @@ internal sealed class FishingInputTiming
     private double attentionDrift;
     private long lastAttentionUpdate;
     private readonly Queue<int> recentHolds = new Queue<int>();
+    private FishingServoPresser servoPresser;
     internal double AttentionDrift { get { return attentionDrift; } }
+
+    internal void SetServoPresser(FishingServoPresser presser)
+    {
+        servoPresser = presser;
+    }
 
     internal FishingInputTiming(FishingConfiguration configuration, Func<Random> random)
     {
@@ -46,7 +52,7 @@ internal sealed class FishingInputTiming
 
         bool isReel = key == fishingKey &&
             (phase == FishingPhase.WaitingToReel || phase == FishingPhase.SkippedBite);
-        bool isLure = key == Keys.F7;
+        bool isLure = key == Keys.F12;
         bool isRecast = key == fishingKey && phase == FishingPhase.WaitingToRecast;
         if (isReel)
         {
@@ -106,7 +112,11 @@ internal sealed class FishingInputTiming
         }
 
         int actualHoldMs;
-        bool sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
+        bool sent;
+        if (servoPresser != null && IsServoKey(key))
+            sent = servoPresser.Press(key, holdMs, out actualHoldMs);
+        else
+            sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
         if (sent)
         {
             string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : "other";
@@ -117,12 +127,21 @@ internal sealed class FishingInputTiming
                 int gap = source.Next(configuration.DoubleTapGapMinimumMs, configuration.DoubleTapGapMaximumMs + 1);
                 System.Threading.Thread.Sleep(gap);
                 int dummy;
-                FishingWindows.PressKey(game, key, source.Next(configuration.DoubleTapHoldMinimumMs,
-                    configuration.DoubleTapHoldMaximumMs + 1), out dummy);
+                int doubleTapHold = source.Next(configuration.DoubleTapHoldMinimumMs,
+                    configuration.DoubleTapHoldMaximumMs + 1);
+                if (servoPresser != null && IsServoKey(key))
+                    servoPresser.Press(key, doubleTapHold, out dummy);
+                else
+                    FishingWindows.PressKey(game, key, doubleTapHold, out dummy);
                 if (log != null) log("double_tap", gap.ToString());
             }
         }
         return new FishingInputResult(sent, key, holdMs, actualHoldMs);
+    }
+
+    private static bool IsServoKey(Keys key)
+    {
+        return key == Keys.F4 || key == Keys.F8 || key == Keys.F12;
     }
 
     private int SampleHumanHold(int minimum, int maximum)

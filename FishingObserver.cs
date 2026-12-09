@@ -53,13 +53,14 @@ internal sealed class FishingObserver : Form
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private bool recordingKey;
     private bool toggleRegistered;
-    private Keys fishingKey = Keys.None;
+    private Keys fishingKey = Keys.F8;
     private FishingCycle cycle;
     private FishingVision vision;
     private readonly FishingSoundController soundController;
     private FishingSound sound { get { return soundController.Sound; } }
     private bool castKeyReleased;
     private FishingPlayback playback;
+    private FishingServoPresser servoPresser;
     private bool learning;
     private bool testingSound, waitingForGame;
     private long focusDeadline, lastMatch;
@@ -202,7 +203,7 @@ internal sealed class FishingObserver : Form
         settings.Controls.Add(cue, 1, 0);
         settings.SetColumnSpan(cue, 2);
         settings.Controls.Add(new Label { Text = "Fishing key", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 5, 20, 5) }, 0, 1);
-        keyButton.Text = "Choose key…";
+        keyButton.Text = "F8";
         keyButton.AutoSize = true;
         keyButton.MinimumSize = new Size(140, 30);
         keyButton.Click += delegate {
@@ -236,26 +237,26 @@ internal sealed class FishingObserver : Form
         retryWithoutBite.CheckedChanged += delegate { UpdateRetryControls(); };
         settings.Controls.Add(retryWithoutBite, 0, 9);
         settings.SetColumnSpan(retryWithoutBite, 3);
-        autoLure.Text = "Apply lure with F7 every 7–13 minutes";
+        autoLure.Text = "Apply bauble with F12 every 7–13 minutes";
         autoLure.AutoSize = true;
         settings.Controls.Add(autoLure, 0, 10);
         settings.SetColumnSpan(autoLure, 3);
-        var lureWaitLabel = new Label { Text = "Wait after F7 (seconds)", AutoSize = true, Anchor = AnchorStyles.Left };
+        var lureWaitLabel = new Label { Text = "Wait after F12 (seconds)", AutoSize = true, Anchor = AnchorStyles.Left };
         settings.Controls.Add(lureWaitLabel, 0, 11);
         view.AddTimerField(lureWait, "Lure application wait in seconds", 5M, 60M, 6M, 1, 11);
         lureWaitLabel.Enabled = lureWait.Enabled = false;
         autoLure.CheckedChanged += delegate {
-            if (autoLure.Checked && fishingKey == Keys.F7)
+            if (autoLure.Checked && fishingKey == Keys.F12)
             {
                 autoLure.Checked = false;
-                SetStatus("F7 is your fishing key. Choose a different fishing key before enabling lures.");
+                SetStatus("F12 is your fishing key. Choose a different fishing key before enabling bauble application.");
                 return;
             }
             lureWaitLabel.Enabled = lureWait.Enabled = autoLure.Checked;
-            if (autoLure.Checked) SetStatus("Bind your lure macro to F7 in WoW. An early refresh may ask you to confirm replacing the current lure.");
+            if (autoLure.Checked) SetStatus("Bind your bauble macro to F12 in WoW. An early refresh may ask you to confirm replacing the current bauble.");
             else ReadyStatus();
         };
-        exitEnabled.Text = "Exit with F10 after";
+        exitEnabled.Text = "Exit with F4 after";
         exitEnabled.AutoSize = true;
         settings.Controls.Add(exitEnabled, 0, 12);
         exitDuration.Format = DateTimePickerFormat.Custom;
@@ -269,14 +270,14 @@ internal sealed class FishingObserver : Form
         settings.Controls.Add(new Label { Text = "hh:mm:ss", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 12);
         exitEnabled.CheckedChanged += delegate {
             exitDuration.Enabled = exitEnabled.Checked;
-            if (exitEnabled.Checked && fishingKey == Keys.F10)
+            if (exitEnabled.Checked && fishingKey == Keys.F4)
             {
                 exitEnabled.Checked = false;
-                SetStatus("F10 is your fishing key. Choose a different fishing key before enabling the exit timer.");
+                SetStatus("F4 is your fishing key. Choose a different fishing key before enabling the exit timer.");
             }
             else if (exitEnabled.Checked)
             {
-                SetStatus("Set the session length and bind your exit macro to F10 in WoW. The timer starts with the first cast.");
+                SetStatus("Set the session length and bind your exit macro to F4 in WoW. The timer starts with the first cast.");
             }
             else ReadyStatus();
         };
@@ -306,7 +307,7 @@ internal sealed class FishingObserver : Form
         view.AddSoundAction("Test sound", BeginSoundTest);
         view.AddSoundAction("Start in WoW", ArmSoundStart);
         view.AddSoundAction("Import WAV…", ChooseReference);
-        learnButton.Text = "Learn with F8";
+        learnButton.Text = "Learn with F2";
         learnButton.AutoSize = true;
         learnButton.Click += delegate { BeginLearning(); };
         soundActions.Controls.Add(learnButton);
@@ -322,7 +323,7 @@ internal sealed class FishingObserver : Form
         counts.MaximumSize = new Size(490, 0);
         counts.Text = "Reel presses  0     ·     Recasts  0     ·     Skipped bites  0     ·     Timeout retries  0     ·     Max-gap retries  0";
         panel.Controls.Add(counts);
-        stopButton.Text = "Stop (F8)";
+        stopButton.Text = "Stop (F2)";
         stopButton.AutoSize = true;
         stopButton.Enabled = false;
         stopButton.Margin = new Padding(3, 12, 3, 4);
@@ -396,6 +397,9 @@ internal sealed class FishingObserver : Form
         })
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            sessionLog = new FishingSessionLog(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Fishing Observer", "Sessions"));
             try
             {
                 testLog.ExportTimes(dialog.FileName);
@@ -412,17 +416,17 @@ internal sealed class FishingObserver : Form
         settings.Visible = counts.Visible = historyButton.Visible = !ManualTest;
         if (ManualTest)
         {
-            guide.Text = "In WoW, press F8 when you start fishing by hand. Press F8 again when you finish. Leaving WoW ends the session.";
+            guide.Text = "In WoW, press F2 when you start fishing by hand. Press F2 again when you finish. Use F8 for casting. Leaving WoW ends the session.";
             return;
         }
         if (!SoundMode)
-            guide.Text = "For crowded water, cast once in windowed or borderless WoW. Point at your own settled bobber and press F8 to mark it. Keep the camera still. If a recast is unclear, the observer will ask you to mark yours again.";
+            guide.Text = "For crowded water, cast with F8 once in windowed or borderless WoW. Point at your own settled bobber and press F2 to mark it. Keep the camera still. If a recast is unclear, the observer will ask you to mark yours again.";
         else if (!sound.HasTemplate)
-            guide.Text = "Import a WAV of one isolated splash, or use Learn with F8 to mark a live bite. Test sound checks the default Windows playback device.";
+            guide.Text = "Import a WAV of one isolated splash, or use Learn with F2 to mark a live bite. Cast with F8. Test sound checks the default Windows playback device.";
         else
             guide.Text = (sound.BuiltInCount > 0 ? sound.BuiltInCount + " built-in WoW bite sounds" : "Custom splash reference")
                 + (sound.BuiltInCount > 0 && sound.Personal != null ? " plus your saved splash" : "")
-                + ". Choose the output you hear WoW through. Click Start in WoW, return to the game and press your fishing key to cast. F8 stops. Use Bobber movement near other players.";
+                + ". Choose the output you hear WoW through. Click Start in WoW, return to the game and press F8 to cast. F2 stops. Use Bobber movement near other players.";
         if (testMode.SelectedIndex == 2)
             guide.Text += " The test log starts when the observer accepts the first cast.";
         if (fixedSeed.Checked)
@@ -438,13 +442,13 @@ internal sealed class FishingObserver : Form
 
     private void ReadyStatus()
     {
-        if (IsHandleCreated && !toggleRegistered) SetStatus("F8 is unavailable. Free the hotkey and reopen the observer.");
-        else if (ManualTest) SetStatus("Ready to log a manual session. F8 in WoW starts the clock.");
+        if (IsHandleCreated && !toggleRegistered) SetStatus("F2 is unavailable. Free the hotkey and reopen the observer.");
+        else if (ManualTest) SetStatus("Ready to log a manual session. F2 in WoW starts the clock; use F8 to cast.");
         else if (fishingKey == Keys.None) SetStatus(SoundMode
             ? "Click Test sound to check a splash, or choose your fishing key to start."
             : "Choose the key that both casts and reels in WoW.");
-        else if (!SoundMode) SetStatus("Ready. Cast manually in WoW, point at the settled bobber and press F8.");
-        else if (!sound.HasTemplate) SetStatus("Import a reference WAV or click Learn with F8.");
+        else if (!SoundMode) SetStatus("Ready. Cast with F8 in WoW, point at the settled bobber and press F2.");
+        else if (!sound.HasTemplate) SetStatus("Import a reference WAV or click Learn with F2.");
         else SetStatus("Ready. Start in WoW works without a timed keypress.");
     }
 
@@ -452,7 +456,7 @@ internal sealed class FishingObserver : Form
     {
         settings.Enabled = soundActions.Enabled = testActions.Enabled = !busy;
         stopButton.Enabled = busy;
-        stopButton.Text = learning ? "Cancel learning" : waitingForGame ? "Cancel start" : testingSound ? "Stop sound test" : "Stop (F8)";
+        stopButton.Text = learning ? "Cancel learning" : waitingForGame ? "Cancel start" : testingSound ? "Stop sound test" : "Stop (F2)";
     }
 
     private void BeginSoundTest()
@@ -502,7 +506,7 @@ internal sealed class FishingObserver : Form
         focusDeadline = clock.ElapsedMilliseconds + 20000;
         timer.Interval = 15;
         SetRunningControls(true);
-        SetStatus("Switch to WoW within 20 seconds, then press your fishing key to cast. F8 cancels.");
+        SetStatus("Switch to WoW within 20 seconds, then press F8 to cast. F2 cancels.");
         timer.Start();
     }
 
@@ -526,7 +530,7 @@ internal sealed class FishingObserver : Form
     {
         base.OnHandleCreated(e);
         toggleRegistered = FishingWindows.RegisterToggle(Handle);
-        if (!toggleRegistered) SetStatus("F8 is in use. Close any other copy or free the hotkey, then reopen the observer.");
+        if (!toggleRegistered) SetStatus("F2 is in use. Close any other copy or free the hotkey, then reopen the observer.");
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -540,19 +544,24 @@ internal sealed class FishingObserver : Form
     {
         if (!recordingKey) return base.ProcessCmdKey(ref msg, keyData);
         if (keyData == Keys.Escape) { EndKeyChoice(); return true; }
-        if (autoLure.Checked && keyData == Keys.F7)
+            if (autoLure.Checked && keyData == Keys.F12)
         {
-            SetStatus("F7 applies your lure. Choose a different fishing key, or press Esc to cancel.");
+                SetStatus("F12 applies your bauble. Choose a different fishing key, or press Esc to cancel.");
             return true;
         }
-        if (exitEnabled.Checked && keyData == Keys.F10)
+            if (exitEnabled.Checked && keyData == Keys.F4)
         {
-            SetStatus("F10 runs your exit macro. Choose a different fishing key, or press Esc to cancel.");
+                SetStatus("F4 runs your exit macro. Choose a different fishing key, or press Esc to cancel.");
+            return true;
+        }
+        if (keyData == Keys.F2)
+        {
+            SetStatus("F2 is reserved for observer control. Choose a different fishing key, or press Esc to cancel.");
             return true;
         }
         if ((keyData & Keys.Modifiers) != Keys.None || !FishingWindows.IsSupportedKey(keyData))
         {
-            SetStatus("Choose one letter, number, function, space, punctuation or keypad key. F8 is reserved for stopping.");
+            SetStatus("Choose one letter, number, function, space, punctuation or keypad key. F2 is reserved for observer control.");
             return true;
         }
         fishingKey = keyData;
@@ -580,9 +589,9 @@ internal sealed class FishingObserver : Form
             if (!Enabled && !timer.Enabled && !pendingTestStop.HasValue) return;
             if (pendingTestStop.HasValue) StopFishing("Stopped.");
             else if (learning) StartFishing();
-            else if (timer.Enabled) StopFishing("Stopped with F8.");
+            else if (timer.Enabled) StopFishing("Stopped with F2.");
             else if (ManualTest) StartManualTest();
-            else if (recordingKey) SetStatus("F8 starts or stops fishing. Choose a different fishing key.");
+            else if (recordingKey) SetStatus("F2 starts or stops fishing. Choose a different fishing key.");
             else StartFishing();
             return;
         }
@@ -593,14 +602,14 @@ internal sealed class FishingObserver : Form
     {
         if (!FishingWindows.TryGetGame(out game, out client))
         {
-            SetStatus("Switch to WoW and press F8 when you start fishing by hand.");
+            SetStatus("Switch to WoW and press F2 when you start fishing by hand. Use F8 to cast.");
             return;
         }
         try
         {
             testLog.Start(false, DateTimeOffset.UtcNow);
             SetRunningControls(true);
-            SetStatus("Recording a manual session. F8 ends it.");
+            SetStatus("Recording a manual session. F2 ends it; use F8 to cast.");
             timer.Start();
         }
         catch (Exception ex) { StopFishing("Could not start the manual test. " + ex.Message); }
@@ -624,8 +633,8 @@ internal sealed class FishingObserver : Form
         if (!ValidExitDuration()) return;
         if (!FishingWindows.TryGetGame(out game, out client))
         {
-            if (learning) StopFishing("Learning canceled. Click Learn with F8 and mark a bite while WoW is in front.");
-            else SetStatus("Switch to your WoW game window, cast, then press F8.");
+            if (learning) StopFishing("Learning canceled. Click Learn with F2 and mark a bite while WoW is in front.");
+            else SetStatus("Switch to your WoW game window, cast with F8, then press F2.");
             return;
         }
         try
@@ -640,7 +649,7 @@ internal sealed class FishingObserver : Form
                     SoundPattern previous = sound.Personal;
                     if (!sound.TryLearn(out message))
                     {
-                        StopFishing(message + " Click Learn with F8 to try another cast."); return;
+                        StopFishing(message + " Click Learn with F2 to try another cast with F8."); return;
                     }
                     try { if (referencePath != null) sound.Personal.Save(referencePath); }
                     catch { sound.SetPersonal(previous); throw; }
@@ -655,7 +664,7 @@ internal sealed class FishingObserver : Form
             else
             {
                 Point mouse = Cursor.Position;
-                if (!client.Contains(mouse)) { SetStatus("Point at the bobber inside the WoW window, then press F8."); return; }
+                if (!client.Contains(mouse)) { SetStatus("Point at the bobber inside the WoW window, then press F2."); return; }
                 using (Bitmap frame = FishingWindows.Capture(client))
                     vision = sessionController.CreateVision(frame, new Point(mouse.X - client.Left, mouse.Y - client.Top));
             }
@@ -668,15 +677,24 @@ internal sealed class FishingObserver : Form
                 castTimeoutMs: (int)(recoveryAfter.Value * 1000), castVariationMs: (int)(recoverySpread.Value * 1000),
                 maxCastGapMs: (int)(maxCastGap.Value * 1000), guardSoundRecovery: SoundMode,
                  allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value);
-            sessionLog = new FishingSessionLog(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Fishing Observer", "Sessions"));
+            try
+            {
+                servoPresser = new FishingServoPresser("COM3");
+                inputTiming.SetServoPresser(servoPresser);
+                if (sessionLog != null) sessionLog.Write("hardware", "servo presser connected");
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Servo presser not available: " + ex.Message);
+                servoPresser = null;
+                inputTiming.SetServoPresser(null);
+            }
             nextMouseJitterAt = clock.ElapsedMilliseconds + random.Next(
                 configuration.MouseJitterIntervalMinMs, configuration.MouseJitterIntervalMaxMs + 1);
             if (autoLure.Checked)
-                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F7), (int)(lureWait.Value * 1000));
+                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F12), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
-                cycle.ConfigureSessionExit(() => PressAutomaticKey(Keys.F10), exitDuration.Value.TimeOfDay);
+                cycle.ConfigureSessionExit(() => PressAutomaticKey(Keys.F4), exitDuration.Value.TimeOfDay);
             if (!SoundMode) cycle.ConfigureMarkedBobber(CaptureBeforeCast);
             keypressHistory.Clear();
             lastWaitMs = 0;
@@ -880,7 +898,7 @@ internal sealed class FishingObserver : Form
                     spot => vision.SetBobber(spot), PressFishingKey);
                 if (vision.AmbiguousArrival)
                 {
-                    StopFishing("Stopped. More than one new float could be yours. Point at your own settled bobber in WoW and press F8 to mark it again.");
+                    StopFishing("Stopped. More than one new float could be yours. Point at your own settled bobber in WoW and press F2 to mark it again.");
                     return;
                 }
             }
@@ -903,13 +921,13 @@ internal sealed class FishingObserver : Form
         {
             case FishingPhase.WaitingForCast: SetStatus("Press your fishing key in WoW to cast. That press starts the timers."); break;
             case FishingPhase.WaitingForRetry: SetStatus("The cast window ended. Waiting for the configured retry."); break;
-            case FishingPhase.Watching: SetStatus(SoundMode ? "Listening for the bite splash. F8 stops fishing." : "Watching the bobber. F8 stops fishing."); break;
+            case FishingPhase.Watching: SetStatus(SoundMode ? "Listening for the bite splash. F2 stops fishing." : "Watching the bobber. F2 stops fishing."); break;
             case FishingPhase.WaitingToReel: SetStatus("Bite detected. Waiting to reel…"); break;
             case FishingPhase.SkippedBite: SetStatus("Bite skipped. Waiting for this cast to expire."); break;
             case FishingPhase.WaitingToRecast: SetStatus("Reel key sent. Waiting to recast…"); break;
             case FishingPhase.Settling: SetStatus("Cast sent. Waiting for the bobber to land…"); break;
             case FishingPhase.Locating: SetStatus("Looking for the bobber that appeared after your cast…"); break;
-            case FishingPhase.ApplyingLure: SetStatus("F7 pressed. Waiting for the lure before the next cast…"); break;
+            case FishingPhase.ApplyingLure: SetStatus("F12 pressed. Waiting for the bauble before the next cast…"); break;
         }
         ShowCounts();
     }
@@ -933,8 +951,8 @@ internal sealed class FishingObserver : Form
         {
             long? left = cycle.ExitRemainingMs(clock.ElapsedMilliseconds);
             summary += left.HasValue
-                ? Environment.NewLine + "F10 exit in " + TimeSpan.FromSeconds(Math.Ceiling(left.Value / 1000.0)).ToString(@"hh\:mm\:ss")
-                : Environment.NewLine + "F10 timer starts with your first cast.";
+                ? Environment.NewLine + "F4 exit in " + TimeSpan.FromSeconds(Math.Ceiling(left.Value / 1000.0)).ToString(@"hh\:mm\:ss")
+                : Environment.NewLine + "F4 timer starts with your first cast.";
         }
         if (keypressHistory.LastEntry != null) summary += Environment.NewLine + "Last key   " + keypressHistory.LastEntry;
         if (counts.Text != summary) counts.Text = summary;
@@ -960,6 +978,12 @@ internal sealed class FishingObserver : Form
             playback.Dispose();
             playback = null;
         }
+        if (servoPresser != null)
+        {
+            servoPresser.Dispose();
+            servoPresser = null;
+            inputTiming.SetServoPresser(null);
+        }
         if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
         castKeyReleased = false;
         sound.ResetListening();
@@ -978,6 +1002,12 @@ internal sealed class FishingObserver : Form
             MessageBox.Show(this, "The stop time could not be saved. This session will be excluded from the times export.",
                 "Test session", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         testLog.Dispose();
+        if (servoPresser != null)
+        {
+            servoPresser.Dispose();
+            servoPresser = null;
+            inputTiming.SetServoPresser(null);
+        }
         if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
         timer.Dispose();
         base.OnFormClosing(e);

@@ -91,7 +91,7 @@ internal static class FishingWindows
 
     public static bool RegisterToggle(IntPtr hwnd)
     {
-        return hwnd != IntPtr.Zero && RegisterHotKey(hwnd, ToggleId, 0x4000, (uint)Keys.F8);
+        return hwnd != IntPtr.Zero && RegisterHotKey(hwnd, ToggleId, 0x4000, (uint)Keys.F2);
     }
 
     public static void UnregisterToggle(IntPtr hwnd)
@@ -158,7 +158,7 @@ internal static class FishingWindows
     public static bool IsSupportedKey(Keys key)
     {
         return (key >= Keys.A && key <= Keys.Z) || (key >= Keys.D0 && key <= Keys.D9)
-            || (key >= Keys.F1 && key <= Keys.F24 && key != Keys.F8)
+            || (key >= Keys.F1 && key <= Keys.F24)
             || (key >= Keys.NumPad0 && key <= Keys.Divide)
             || (key >= Keys.Oem1 && key <= Keys.Oem3) || (key >= Keys.Oem4 && key <= Keys.Oem8)
             || key == Keys.Oem102 || key == Keys.Space;
