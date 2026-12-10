@@ -61,8 +61,14 @@ internal sealed class FishingObserver : Form
     private bool castKeyReleased;
     private FishingPlayback playback;
     private FishingServoPresser servoPresser;
+    private FishingHardwareMonitorForm hardwareMonitor;
     private bool learning;
     private bool testingSound, waitingForGame;
+    private bool exitRequested;
+    private long lastCastSentAt;
+    private bool hasCastSentAt;
+    private bool suppressCastTracking;
+    private const int CastInFlightMs = 800;
     private long focusDeadline, lastMatch;
     private int matches;
     private double testPeak;
@@ -185,6 +191,9 @@ internal sealed class FishingObserver : Form
         preview.Click += delegate { using (var dialog = new KeyTimingPreview()) dialog.ShowDialog(this); };
         testActions.Controls.Add(preview);
         panel.Controls.Add(testActions);
+        var hardwareMonitorButton = new Button { Text = "Hardware monitor…", AutoSize = true };
+        hardwareMonitorButton.Click += delegate { ShowHardwareMonitor(); };
+        panel.Controls.Add(hardwareMonitorButton);
 
         guide.AutoSize = true;
         guide.MaximumSize = new Size(490, 0);
@@ -237,26 +246,26 @@ internal sealed class FishingObserver : Form
         retryWithoutBite.CheckedChanged += delegate { UpdateRetryControls(); };
         settings.Controls.Add(retryWithoutBite, 0, 9);
         settings.SetColumnSpan(retryWithoutBite, 3);
-        autoLure.Text = "Apply bauble with F12 every 7–13 minutes";
+        autoLure.Text = "Apply bauble with F4 every 7–13 minutes";
         autoLure.AutoSize = true;
         settings.Controls.Add(autoLure, 0, 10);
         settings.SetColumnSpan(autoLure, 3);
-        var lureWaitLabel = new Label { Text = "Wait after F12 (seconds)", AutoSize = true, Anchor = AnchorStyles.Left };
+        var lureWaitLabel = new Label { Text = "Wait after F4 (seconds)", AutoSize = true, Anchor = AnchorStyles.Left };
         settings.Controls.Add(lureWaitLabel, 0, 11);
         view.AddTimerField(lureWait, "Lure application wait in seconds", 5M, 60M, 6M, 1, 11);
         lureWaitLabel.Enabled = lureWait.Enabled = false;
         autoLure.CheckedChanged += delegate {
-            if (autoLure.Checked && fishingKey == Keys.F12)
+            if (autoLure.Checked && fishingKey == Keys.F4)
             {
                 autoLure.Checked = false;
-                SetStatus("F12 is your fishing key. Choose a different fishing key before enabling bauble application.");
+                SetStatus("F4 is your fishing key. Choose a different fishing key before enabling bauble application.");
                 return;
             }
             lureWaitLabel.Enabled = lureWait.Enabled = autoLure.Checked;
-            if (autoLure.Checked) SetStatus("Bind your bauble macro to F12 in WoW. An early refresh may ask you to confirm replacing the current bauble.");
+            if (autoLure.Checked) SetStatus("Bind your bauble macro to F4 in WoW. An early refresh may ask you to confirm replacing the current bauble.");
             else ReadyStatus();
         };
-        exitEnabled.Text = "Exit with F4 after";
+        exitEnabled.Text = "Exit with F12 after";
         exitEnabled.AutoSize = true;
         settings.Controls.Add(exitEnabled, 0, 12);
         exitDuration.Format = DateTimePickerFormat.Custom;
@@ -270,14 +279,14 @@ internal sealed class FishingObserver : Form
         settings.Controls.Add(new Label { Text = "hh:mm:ss", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 12);
         exitEnabled.CheckedChanged += delegate {
             exitDuration.Enabled = exitEnabled.Checked;
-            if (exitEnabled.Checked && fishingKey == Keys.F4)
+            if (exitEnabled.Checked && fishingKey == Keys.F12)
             {
                 exitEnabled.Checked = false;
-                SetStatus("F4 is your fishing key. Choose a different fishing key before enabling the exit timer.");
+                SetStatus("F12 is your fishing key. Choose a different fishing key before enabling the exit timer.");
             }
             else if (exitEnabled.Checked)
             {
-                SetStatus("Set the session length and bind your exit macro to F4 in WoW. The timer starts with the first cast.");
+                SetStatus("Set the session length and bind your exit macro to F12 in WoW. The timer starts with the first cast.");
             }
             else ReadyStatus();
         };
@@ -397,9 +406,6 @@ internal sealed class FishingObserver : Form
         })
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            sessionLog = new FishingSessionLog(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Fishing Observer", "Sessions"));
             try
             {
                 testLog.ExportTimes(dialog.FileName);
@@ -544,14 +550,14 @@ internal sealed class FishingObserver : Form
     {
         if (!recordingKey) return base.ProcessCmdKey(ref msg, keyData);
         if (keyData == Keys.Escape) { EndKeyChoice(); return true; }
-            if (autoLure.Checked && keyData == Keys.F12)
+            if (autoLure.Checked && keyData == Keys.F4)
         {
-                SetStatus("F12 applies your bauble. Choose a different fishing key, or press Esc to cancel.");
+                SetStatus("F4 applies your bauble. Choose a different fishing key, or press Esc to cancel.");
             return true;
         }
-            if (exitEnabled.Checked && keyData == Keys.F4)
+            if (exitEnabled.Checked && keyData == Keys.F12)
         {
-                SetStatus("F4 runs your exit macro. Choose a different fishing key, or press Esc to cancel.");
+                SetStatus("F12 runs your exit macro. Choose a different fishing key, or press Esc to cancel.");
             return true;
         }
         if (keyData == Keys.F2)
@@ -677,9 +683,16 @@ internal sealed class FishingObserver : Form
                 castTimeoutMs: (int)(recoveryAfter.Value * 1000), castVariationMs: (int)(recoverySpread.Value * 1000),
                 maxCastGapMs: (int)(maxCastGap.Value * 1000), guardSoundRecovery: SoundMode,
                  allowSilentRetry: retryWithoutBite.Checked, timingJitterMs: (int)timingJitter.Value);
+            sessionLog = new FishingSessionLog(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Fishing Observer", "Sessions"));
+            hasCastSentAt = false;
+            cycle.SetLogger(sessionLog.Write);
+            cycle.ConfigureEmptyReel(PressEmptyReelKey);
             try
             {
-                servoPresser = new FishingServoPresser("COM3");
+                if (servoPresser == null)
+                    servoPresser = new FishingServoPresser("COM3", TraceHardware);
                 inputTiming.SetServoPresser(servoPresser);
                 if (sessionLog != null) sessionLog.Write("hardware", "servo presser connected");
             }
@@ -692,9 +705,9 @@ internal sealed class FishingObserver : Form
             nextMouseJitterAt = clock.ElapsedMilliseconds + random.Next(
                 configuration.MouseJitterIntervalMinMs, configuration.MouseJitterIntervalMaxMs + 1);
             if (autoLure.Checked)
-                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F12), (int)(lureWait.Value * 1000));
+                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F4), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
-                cycle.ConfigureSessionExit(() => PressAutomaticKey(Keys.F4), exitDuration.Value.TimeOfDay);
+                cycle.ConfigureSessionExit(PressExitKey, exitDuration.Value.TimeOfDay);
             if (!SoundMode) cycle.ConfigureMarkedBobber(CaptureBeforeCast);
             keypressHistory.Clear();
             lastWaitMs = 0;
@@ -726,20 +739,92 @@ internal sealed class FishingObserver : Form
 
     private bool PressFishingKey() { return PressAutomaticKey(fishingKey); }
 
+    private bool PressEmptyReelKey()
+    {
+        suppressCastTracking = true;
+        try { return PressAutomaticKey(fishingKey); }
+        finally { suppressCastTracking = false; }
+    }
+
+    private bool PressExitKey()
+    {
+        bool sent = PressAutomaticKey(Keys.F12);
+        if (sent) exitRequested = true;
+        return sent;
+    }
+
+    private void ShowHardwareMonitor()
+    {
+        if (hardwareMonitor == null || hardwareMonitor.IsDisposed)
+            hardwareMonitor = new FishingHardwareMonitorForm(QueryHardware);
+        hardwareMonitor.Show(this);
+        hardwareMonitor.BringToFront();
+        QueryHardware();
+    }
+
+    private void QueryHardware()
+    {
+        if (servoPresser == null)
+        {
+            try
+            {
+                servoPresser = new FishingServoPresser("COM3", TraceHardware);
+                inputTiming.SetServoPresser(servoPresser);
+            }
+            catch (Exception ex)
+            {
+                if (hardwareMonitor != null) hardwareMonitor.AppendTrace("ERROR " + ex.Message);
+                SetStatus("Servo presser not available: " + ex.Message);
+                return;
+            }
+        }
+        bool ok = servoPresser.Query();
+        if (!ok) SetStatus("Hardware query failed. Check the servo connection.");
+    }
+
+    private void TraceHardware(string message)
+    {
+        if (sessionLog != null) sessionLog.Write("hardware_protocol", message);
+        if (hardwareMonitor != null && !hardwareMonitor.IsDisposed)
+            hardwareMonitor.AppendTrace(message);
+    }
+
     private bool PressAutomaticKey(Keys key)
     {
+        bool isCast = key == fishingKey && !suppressCastTracking;
+        if (isCast && !CanCastNow()) return false;
+        Action<string, string> log = sessionLog == null ? null : new Action<string, string>(sessionLog.Write);
         FishingInputResult result = inputTiming.Press(key, game, fishingKey,
             cycle == null ? FishingPhase.Stopped : cycle.Phase,
             (int)keyHoldMin.Value, (int)keyHoldMax.Value,
-            clock.ElapsedMilliseconds - sessionStart, lastWaitMs, sessionLog.Write);
+            clock.ElapsedMilliseconds - sessionStart, lastWaitMs,
+            log);
         if (result.Sent)
         {
+            if (isCast)
+            {
+                lastCastSentAt = clock.ElapsedMilliseconds;
+                hasCastSentAt = true;
+                if (cycle != null) cycle.NotifyCastSent(lastCastSentAt);
+            }
             keypressHistory.RecordMeasurement(result.Key, result.TargetHoldMs, result.ActualHoldMs);
             long now = clock.ElapsedMilliseconds;
             if (lastActionTime > 0) lastWaitMs = now - lastActionTime;
             lastActionTime = now;
         }
         return result.Sent;
+    }
+
+    private bool CanCastNow()
+    {
+        long now = clock.ElapsedMilliseconds;
+        if (hasCastSentAt && now - lastCastSentAt < CastInFlightMs)
+        {
+            if (sessionLog != null)
+                sessionLog.Write("double_cast_suppressed", (now - lastCastSentAt).ToString());
+            return false;
+        }
+        return true;
     }
 
     private void CaptureBeforeCast()
@@ -927,7 +1012,8 @@ internal sealed class FishingObserver : Form
             case FishingPhase.WaitingToRecast: SetStatus("Reel key sent. Waiting to recast…"); break;
             case FishingPhase.Settling: SetStatus("Cast sent. Waiting for the bobber to land…"); break;
             case FishingPhase.Locating: SetStatus("Looking for the bobber that appeared after your cast…"); break;
-            case FishingPhase.ApplyingLure: SetStatus("F12 pressed. Waiting for the bauble before the next cast…"); break;
+            case FishingPhase.ApplyingLure: SetStatus("F4 pressed. Waiting for the bauble before the next cast…"); break;
+            case FishingPhase.WaitingAfterTimeout: SetStatus("Missed cast noticed. Pausing before the next cast…"); break;
         }
         ShowCounts();
     }
@@ -951,8 +1037,8 @@ internal sealed class FishingObserver : Form
         {
             long? left = cycle.ExitRemainingMs(clock.ElapsedMilliseconds);
             summary += left.HasValue
-                ? Environment.NewLine + "F4 exit in " + TimeSpan.FromSeconds(Math.Ceiling(left.Value / 1000.0)).ToString(@"hh\:mm\:ss")
-                : Environment.NewLine + "F4 timer starts with your first cast.";
+                ? Environment.NewLine + "F12 exit in " + TimeSpan.FromSeconds(Math.Ceiling(left.Value / 1000.0)).ToString(@"hh\:mm\:ss")
+                : Environment.NewLine + "F12 timer starts with your first cast.";
         }
         if (keypressHistory.LastEntry != null) summary += Environment.NewLine + "Last key   " + keypressHistory.LastEntry;
         if (counts.Text != summary) counts.Text = summary;
@@ -960,6 +1046,9 @@ internal sealed class FishingObserver : Form
 
     private void StopFishing(string reason)
     {
+        bool closeAfterStop = exitRequested;
+        exitRequested = false;
+        string hardwareLogPath = sessionLog == null ? null : sessionLog.FilePath;
         timer.Stop();
         if (testLog.IsActive)
         {
@@ -978,13 +1067,22 @@ internal sealed class FishingObserver : Form
             playback.Dispose();
             playback = null;
         }
+        if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
+        if (closeAfterStop)
+        {
+            try
+            {
+                testLog.ExportAll(DateTimeOffset.UtcNow, hardwareLogPath);
+                reason = "Exit complete. Logs exported with UTC date and time.";
+            }
+            catch (Exception ex) { reason = "Exit log export failed. " + ex.Message; }
+        }
         if (servoPresser != null)
         {
             servoPresser.Dispose();
             servoPresser = null;
             inputTiming.SetServoPresser(null);
         }
-        if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
         castKeyReleased = false;
         sound.ResetListening();
         if (cycle != null) { cycle.Stop(); ShowCounts(); }
@@ -993,6 +1091,7 @@ internal sealed class FishingObserver : Form
         if (pendingTestStop.HasValue) stopButton.Text = "Retry saving stop time";
         UpdateGuide();
         SetStatus(String.IsNullOrEmpty(reason) ? "Stopped." : reason);
+        if (closeAfterStop) BeginInvoke(new MethodInvoker(Close));
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1009,6 +1108,7 @@ internal sealed class FishingObserver : Form
             inputTiming.SetServoPresser(null);
         }
         if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
+        if (hardwareMonitor != null && !hardwareMonitor.IsDisposed) hardwareMonitor.Close();
         timer.Dispose();
         base.OnFormClosing(e);
     }

@@ -5,11 +5,13 @@ internal sealed class FishingSessionLog : IDisposable
 {
     private readonly StreamWriter writer;
 
+    internal string FilePath { get; private set; }
+
     internal FishingSessionLog(string directory)
     {
         Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, DateTime.UtcNow.ToString("yyyy-MM-dd_HHmmss") + ".log");
-        writer = new StreamWriter(path, false) { AutoFlush = true };
+        FilePath = Path.Combine(directory, DateTime.UtcNow.ToString("yyyy-MM-dd_HHmmss") + ".log");
+        writer = new StreamWriter(FilePath, false) { AutoFlush = true };
         writer.WriteLine("utc,event,detail");
         Write("session_start", "opened");
     }

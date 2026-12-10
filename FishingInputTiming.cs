@@ -52,8 +52,9 @@ internal sealed class FishingInputTiming
 
         bool isReel = key == fishingKey &&
             (phase == FishingPhase.WaitingToReel || phase == FishingPhase.SkippedBite);
-        bool isLure = key == Keys.F12;
+        bool isLure = key == Keys.F4;
         bool isRecast = key == fishingKey && phase == FishingPhase.WaitingToRecast;
+        bool isExit = key == Keys.F12;
         if (isReel)
         {
             fatMin = (int)(fatMin * configuration.ReelMinimumMultiplier);
@@ -119,7 +120,7 @@ internal sealed class FishingInputTiming
             sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
         if (sent)
         {
-            string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : "other";
+            string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : isExit ? "exit" : "other";
             if (log != null) log("keypress", key + "," + holdMs + "," + actualHoldMs + "," + kind);
 
             if (key == fishingKey && source.NextDouble() < configuration.DoubleTapChance)

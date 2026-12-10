@@ -8,16 +8,23 @@ internal sealed class FishingServoPresser : IDisposable
     private SerialPort port;
     private readonly object sync = new object();
     private readonly string portName;
+    private readonly Action<string> trace;
     private bool disposed;
 
     private const int PressLatencyMs = 75;
     private const int ReleaseLatencyMs = 75;
-    private const int MinHoldMs = 100;
+    private const int MinHoldMs = 120;
 
-    internal FishingServoPresser(string portName = "COM3")
+    internal FishingServoPresser(string portName = "COM3", Action<string> trace = null)
     {
         this.portName = portName;
+        this.trace = trace;
         Connect();
+    }
+
+    private void Trace(string message)
+    {
+        try { if (trace != null) trace(message); } catch { }
     }
 
     private void Connect()
@@ -32,6 +39,7 @@ internal sealed class FishingServoPresser : IDisposable
             WriteTimeout = 1000
         };
         port.Open();
+        Trace("STATUS port_open " + portName);
 
         string line = null;
         var deadline = DateTime.UtcNow.AddSeconds(4);
@@ -40,6 +48,7 @@ internal sealed class FishingServoPresser : IDisposable
             try
             {
                 line = port.ReadLine().Trim();
+                Trace("RX " + line);
                 if (line.StartsWith("READY", StringComparison.OrdinalIgnoreCase)) break;
             }
             catch (TimeoutException) { }
@@ -47,8 +56,10 @@ internal sealed class FishingServoPresser : IDisposable
 
         if (line == null || !line.StartsWith("READY", StringComparison.OrdinalIgnoreCase))
         {
+            Trace("TX ?");
             port.WriteLine("?");
             line = port.ReadLine().Trim();
+            Trace("RX " + line);
             if (!line.StartsWith("OK", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Device did not respond with READY or OK: " + (line ?? "(timeout)"));
         }
@@ -87,6 +98,7 @@ internal sealed class FishingServoPresser : IDisposable
             }
             catch
             {
+                Trace("STATUS press_failed");
                 try { ReleaseAll(); } catch { }
                 try { if (port != null) port.Close(); } catch { }
                 port = null;
@@ -97,22 +109,41 @@ internal sealed class FishingServoPresser : IDisposable
 
     private static string MapKey(Keys key)
     {
-        if (key == Keys.F8) return "8";
-        if (key == Keys.F12) return "12";
-        if (key == Keys.F4) return "4";
+        if (key == Keys.F8) return "8";   // Casting / fishing
+        if (key == Keys.F4) return "4";   // Bauble
+        if (key == Keys.F12) return "12"; // Exit
         return null;
     }
 
     internal bool SendCommand(string command)
     {
+        Trace("TX " + command);
         port.WriteLine(command);
         while (true)
         {
             string line = port.ReadLine().Trim();
+            Trace("RX " + line);
             if (line.StartsWith("OK", StringComparison.OrdinalIgnoreCase)) return true;
             if (line.StartsWith("ERR", StringComparison.OrdinalIgnoreCase)) return false;
             if (line.StartsWith("AUTO-RELEASE", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("READY", StringComparison.OrdinalIgnoreCase)) continue;
+        }
+    }
+
+    internal bool Query()
+    {
+        lock (sync)
+        {
+            try
+            {
+                if (port == null || !port.IsOpen) Connect();
+                return SendCommand("?");
+            }
+            catch
+            {
+                Trace("STATUS query_failed");
+                return false;
+            }
         }
     }
 

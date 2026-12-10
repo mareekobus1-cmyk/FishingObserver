@@ -111,6 +111,23 @@ public sealed class FishingTestLog : IDisposable
         WriteCsv(destination, ActionsHeader, rows);
     }
 
+    public string ExportAll(DateTimeOffset now, string hardwareLogPath)
+    {
+        string stamp = now.UtcDateTime.ToString("yyyy-MM-dd_HHmmssfff", CultureInfo.InvariantCulture);
+        string timesPath = Path.Combine(directory, "session-times-" + stamp + ".csv");
+        string actionsPath = Path.Combine(directory, "session-actions-" + stamp + ".csv");
+        ExportTimes(timesPath);
+        ExportActions(actionsPath);
+        string paths = timesPath + Environment.NewLine + actionsPath;
+        if (!String.IsNullOrEmpty(hardwareLogPath) && File.Exists(hardwareLogPath))
+        {
+            string hardwarePath = Path.Combine(directory, "session-hardware-" + stamp + ".log");
+            File.Copy(hardwareLogPath, hardwarePath, false);
+            paths += Environment.NewLine + hardwarePath;
+        }
+        return paths;
+    }
+
     // Also guard an existing private key reached through an alternate Windows path.
     private static bool ContainsPrivateHeader(string path)
     {

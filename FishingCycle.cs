@@ -3,7 +3,8 @@ using System.Drawing;
 
 public enum FishingPhase
 {
-    Stopped, Watching, WaitingToRecast, Settling, Locating, WaitingToReel, SkippedBite, ApplyingLure, WaitingForCast, WaitingForRetry
+    Stopped, Watching, WaitingToRecast, Settling, Locating, WaitingToReel, SkippedBite, ApplyingLure,
+    WaitingForCast, WaitingForRetry, WaitingAfterTimeout
 }
 
 public sealed class FishingCycle
@@ -26,13 +27,21 @@ public sealed class FishingCycle
     private long candidateSince;
     private Point? candidate;
     private Func<bool> pressLureKey;
+    private Func<bool> pressEmptyReelKey;
     private Func<bool> pressExitKey;
+    private Action<string, string> log;
     private long sessionDurationMs;
     private long? firstCastForExit;
     private Action beforeMarkedCast;
     private int lureWaitMs, lureIntervalMs;
     private long lureTimerStart;
     private CastReason deferredCast;
+    private CastReason postTimeoutReason;
+    private long postTimeoutUntil;
+    private bool postTimeoutReady;
+    private long lastCastSentAt;
+    private bool hasCastSentAt;
+    private const int CastInFlightMs = 800;
 
     private int lastReactionMs;
     private int lastRecastMs;
@@ -88,6 +97,12 @@ public sealed class FishingCycle
         if (maxCastGapMs <= configuration.SettleMs + configuration.ConfirmLocationMs)
             throw new ArgumentOutOfRangeException("maxCastGapMs");
         if (timingJitterMs < 0) throw new ArgumentOutOfRangeException("timingJitterMs");
+        if (configuration.RealisedMissChance < 0 || configuration.RealisedMissChance > 1
+            || configuration.PostTimeoutDelayMinMs < 0
+            || configuration.PostTimeoutDelayMaxMs < configuration.PostTimeoutDelayMinMs
+            || configuration.EmptyReelPauseMinMs < 0
+            || configuration.EmptyReelPauseMaxMs < configuration.EmptyReelPauseMinMs)
+            throw new ArgumentException("Post-timeout configuration contains an invalid value.", "configuration");
 
         this.minReactionMs = minReactionMs;
         this.maxReactionMs = maxReactionMs;
@@ -121,6 +136,23 @@ public sealed class FishingCycle
         if (waitMs <= 0) throw new ArgumentOutOfRangeException("waitMs");
         this.pressLureKey = pressLureKey;
         lureWaitMs = waitMs;
+    }
+
+    public void ConfigureEmptyReel(Func<bool> pressEmptyReelKey)
+    {
+        if (Phase != FishingPhase.Stopped) throw new InvalidOperationException("Stop fishing before changing the empty-reel setting.");
+        this.pressEmptyReelKey = pressEmptyReelKey;
+    }
+
+    public void SetLogger(Action<string, string> logger)
+    {
+        log = logger;
+    }
+
+    public void NotifyCastSent(long nowMs)
+    {
+        lastCastSentAt = nowMs;
+        hasCastSentAt = true;
     }
 
     public void ConfigureMarkedBobber(Action beforeCast)
@@ -158,17 +190,17 @@ public sealed class FishingCycle
         {
             if (!pressExitKey())
             {
-                StopReason = "Session timer elapsed. Fishing stopped. F4 could not be sent to WoW.";
+                StopReason = "Session timer elapsed. Fishing stopped. F12 could not be sent to WoW.";
                 return true;
             }
         }
         catch (Exception ex)
         {
-            StopReason = "Session timer elapsed. Fishing stopped. F4 could not be sent. " + ex.Message;
+            StopReason = "Session timer elapsed. Fishing stopped. F12 could not be sent. " + ex.Message;
             return true;
         }
-        StopReason = "Session timer elapsed. Fishing stopped and F4 was sent to WoW.";
-        ReportInput(nowMs, "Exit macro (F4)");
+        StopReason = "Session timer elapsed. Fishing stopped and F12 was sent to WoW.";
+        ReportInput(nowMs, "Exit macro (F12)");
         return true;
     }
 
@@ -208,6 +240,8 @@ public sealed class FishingCycle
         tempoBias = 0;
         residualReactionBonusMs = 0;
         residualCastsRemaining = 0;
+        postTimeoutReady = false;
+        hasCastSentAt = false;
         StopReason = "";
         Phase = FishingPhase.WaitingForCast;
     }
@@ -227,6 +261,8 @@ public sealed class FishingCycle
         firstCastForExit = null;
         StopReason = "";
         candidate = null;
+        postTimeoutReady = false;
+        hasCastSentAt = false;
     }
 
     public long? RemainingDelayMs(long nowMs)
@@ -234,6 +270,7 @@ public sealed class FishingCycle
         if (Phase == FishingPhase.WaitingToReel) return Math.Max(0L, reactionDelayMs - (nowMs - biteAt));
         if (Phase == FishingPhase.WaitingToRecast) return Math.Max(0L, recastDelayMs - (nowMs - reeledAt));
         if (Phase == FishingPhase.ApplyingLure) return Math.Max(0L, lureWaitMs - (nowMs - lureTimerStart));
+        if (Phase == FishingPhase.WaitingAfterTimeout) return Math.Max(0L, postTimeoutUntil - nowMs);
         return null;
     }
 
@@ -254,6 +291,14 @@ public sealed class FishingCycle
                 StopForNewMark("Bobber tracking needs a visible bobber.");
                 return;
             }
+        if (Phase == FishingPhase.WaitingAfterTimeout)
+        {
+            if (nowMs < postTimeoutUntil) return;
+            Phase = FishingPhase.WaitingForRetry;
+            postTimeoutReady = true;
+            TryCastWhenDue(nowMs, pressKey);
+            return;
+        }
             if ((Phase == FishingPhase.Settling || Phase == FishingPhase.Locating)
                 && castAge >= configuration.MarkedAcquisitionMs)
             {
@@ -344,6 +389,13 @@ public sealed class FishingCycle
 
     private bool TryCastWhenDue(long nowMs, Func<bool> pressKey)
     {
+        if (postTimeoutReady)
+        {
+            if (!CanCastNow(nowMs)) return true;
+            postTimeoutReady = false;
+            Cast(nowMs, pressKey, postTimeoutReason);
+            return true;
+        }
         bool afterReel = Phase == FishingPhase.WaitingToRecast;
         long plannedAge = afterReel ? reeledAt - castStarted + recastDelayMs : castExpiryMs;
         bool maxGapFirst = (!GuardChannel || !afterReel) && maxCastGapMs < plannedAge;
@@ -354,6 +406,30 @@ public sealed class FishingCycle
         if (afterReel) reason = maxGapFirst ? CastReason.MaximumGapAfterReel : CastReason.Normal;
         else if (skippedCurrentCast) reason = maxGapFirst ? CastReason.MaximumGapAfterSkip : CastReason.Skipped;
         else reason = maxGapFirst ? CastReason.MaximumGap : CastReason.MissedCue;
+        if (IsTimeoutRetry(reason))
+        {
+            postTimeoutReason = reason;
+            if (random.NextDouble() < configuration.RealisedMissChance)
+            {
+                if (!Send(pressEmptyReelKey ?? pressKey)) return true;
+                Reels++;
+                ReportInput(nowMs, "Reel empty line after missed cast");
+                if (log != null) log("realised_miss_reel", "reeled empty line");
+                int pause = random.Next(configuration.EmptyReelPauseMinMs,
+                    configuration.EmptyReelPauseMaxMs + 1);
+                postTimeoutUntil = nowMs + pause;
+            }
+            else
+            {
+                postTimeoutUntil = nowMs;
+            }
+            int reaction = random.Next(configuration.PostTimeoutDelayMinMs,
+                configuration.PostTimeoutDelayMaxMs + 1);
+            postTimeoutUntil += reaction;
+            if (log != null) log("post_timeout_delay", reaction.ToString());
+            Phase = FishingPhase.WaitingAfterTimeout;
+            return true;
+        }
         bool betweenCasts = afterReel || nowMs - castStarted >= configuration.FishingChannelMs;
         if (betweenCasts && pressLureKey != null && nowMs - lureTimerStart >= lureIntervalMs)
         {
@@ -375,12 +451,14 @@ public sealed class FishingCycle
 
     private void Cast(long nowMs, Func<bool> pressKey, CastReason reason)
     {
+        if (!CanCastNow(nowMs)) return;
         if (beforeMarkedCast != null)
         {
             try { beforeMarkedCast(); }
             catch (Exception ex) { StopForNewMark("Could not capture the water before casting. " + ex.Message); return; }
             if (Phase == FishingPhase.Stopped) return;
         }
+
         if (!Send(pressKey)) return;
         Casts++;
         string action;
@@ -396,6 +474,22 @@ public sealed class FishingCycle
         BeginCast(nowMs);
         Phase = FishingPhase.Settling;
         ReportInput(nowMs, action);
+    }
+
+    private bool IsTimeoutRetry(CastReason reason)
+    {
+        return reason == CastReason.MissedCue || reason == CastReason.Skipped
+            || reason == CastReason.MaximumGapAfterSkip;
+    }
+
+    private bool CanCastNow(long nowMs)
+    {
+        if (hasCastSentAt && nowMs - lastCastSentAt < CastInFlightMs)
+        {
+            if (log != null) log("double_cast_suppressed", (nowMs - lastCastSentAt).ToString());
+            return false;
+        }
+        return true;
     }
 
     private void ReportInput(long nowMs, string action)

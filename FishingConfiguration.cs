@@ -27,7 +27,7 @@ public sealed class FishingConfiguration
     public double TempoBiasRange { get; set; } = 0.06;
     public double TempoBiasLimit { get; set; } = 0.15;
     public double HumanDelaySigma { get; set; } = 0.34;
-    public double HumanHoldSigma { get; set; } = 0.28;
+    public double HumanHoldSigma { get; set; } = 0.33;
     public double AlertSampleChance { get; set; } = 0.70;
     public int AttentionUpdateIntervalMs { get; set; } = 8000;
     public double AttentionSmoothing { get; set; } = 0.80;
@@ -55,13 +55,18 @@ public sealed class FishingConfiguration
     public int DoubleTapHoldMaximumMs { get; set; } = 70;
 
     public bool EnableMouseJitter { get; set; } = true;
-    public int MouseJitterIntervalMinMs { get; set; } = 20000;
-    public int MouseJitterIntervalMaxMs { get; set; } = 60000;
+    public int MouseJitterIntervalMinMs { get; set; } = 12000;
+    public int MouseJitterIntervalMaxMs { get; set; } = 40000;
     public int MouseJitterPixels { get; set; } = 4;
 
-    public double DistractionPauseChance { get; set; } = 0.015;
+    public double DistractionPauseChance { get; set; } = 0.03;
     public int DistractionPauseMinMs { get; set; } = 800;
     public int DistractionPauseMaxMs { get; set; } = 2800;
+    public double RealisedMissChance { get; set; } = 0.40;
+    public int PostTimeoutDelayMinMs { get; set; } = 700;
+    public int PostTimeoutDelayMaxMs { get; set; } = 2200;
+    public int EmptyReelPauseMinMs { get; set; } = 180;
+    public int EmptyReelPauseMaxMs { get; set; } = 420;
 
     public double LongHoldChance { get; set; } = 0.02;
     public double LongHoldMultiplier { get; set; } = 1.6;
