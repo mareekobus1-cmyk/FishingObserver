@@ -34,8 +34,8 @@ public sealed class FishingConfiguration
     public double AttentionDriftRange { get; set; } = 0.18;
     public double AttentionDriftLimit { get; set; } = 0.25;
 
-    public double SessionArcMaximum { get; set; } = 0.22;
-    public double SessionArcDurationMs { get; set; } = 5400000.0;
+    public double SessionArcMaximum { get; set; } = 0.35;
+    public double SessionArcDurationMs { get; set; } = 3600000.0;
     public int WaitBiasThresholdMs { get; set; } = 2800;
     public double WaitBiasMaximum { get; set; } = 0.22;
     public double WaitBiasDurationMs { get; set; } = 14000.0;
@@ -63,8 +63,8 @@ public sealed class FishingConfiguration
     public int DistractionPauseMinMs { get; set; } = 800;
     public int DistractionPauseMaxMs { get; set; } = 2800;
     public double RealisedMissChance { get; set; } = 0.40;
-    public int PostTimeoutDelayMinMs { get; set; } = 700;
-    public int PostTimeoutDelayMaxMs { get; set; } = 2200;
+    public int PostTimeoutDelayMinMs { get; set; } = 400;
+    public int PostTimeoutDelayMaxMs { get; set; } = 3800;
     public int EmptyReelPauseMinMs { get; set; } = 180;
     public int EmptyReelPauseMaxMs { get; set; } = 420;
 

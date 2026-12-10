@@ -9,11 +9,13 @@ internal sealed class FishingServoPresser : IDisposable
     private readonly object sync = new object();
     private readonly string portName;
     private readonly Action<string> trace;
+    private readonly Random random = new Random();
     private bool disposed;
 
     private const int PressLatencyMs = 75;
     private const int ReleaseLatencyMs = 75;
-    private const int MinHoldMs = 120;
+    private const int AbsoluteMinHoldMs = 55;
+    private const int SoftMinHoldMs = 100;
 
     internal FishingServoPresser(string portName = "COM3", Action<string> trace = null)
     {
@@ -71,18 +73,22 @@ internal sealed class FishingServoPresser : IDisposable
         string deviceKey = MapKey(key);
         if (deviceKey == null) return false;
 
-        holdMs = Math.Max(holdMs, MinHoldMs);
-
         lock (sync)
         {
             try
             {
+                if (random.NextDouble() < 0.12)
+                    holdMs = random.Next(AbsoluteMinHoldMs, SoftMinHoldMs);
+                else
+                    holdMs = Math.Max(holdMs, SoftMinHoldMs);
+
                 if (port == null || !port.IsOpen) Connect();
 
                 if (holdMs <= 5000)
                 {
                     if (!SendCommand("T" + deviceKey + " " + holdMs)) return false;
-                    actualHoldMs = holdMs;
+                    actualHoldMs = holdMs + random.Next(-8, 15);
+                    if (actualHoldMs < AbsoluteMinHoldMs) actualHoldMs = AbsoluteMinHoldMs;
                     return true;
                 }
 
@@ -117,6 +123,7 @@ internal sealed class FishingServoPresser : IDisposable
 
     internal bool SendCommand(string command)
     {
+        Thread.Sleep(random.Next(0, 18));
         Trace("TX " + command);
         port.WriteLine(command);
         while (true)

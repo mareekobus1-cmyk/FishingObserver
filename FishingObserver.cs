@@ -937,8 +937,8 @@ internal sealed class FishingObserver : Form
         {
             long sessionMs = clock.ElapsedMilliseconds - sessionStart;
             int effectiveSkip = (int)skipPercent.Value;
-            if (sessionMs > 12 * 60 * 1000)
-                effectiveSkip = Math.Min(28, effectiveSkip + (int)((sessionMs - 12 * 60 * 1000) / 180000));
+            if (sessionMs > 15 * 60 * 1000)
+                effectiveSkip = Math.Min(35, effectiveSkip + (int)((sessionMs - 15 * 60 * 1000) / 120000));
             if (residualTensionCasts > 0)
             {
                 effectiveSkip += residualTensionBonus;

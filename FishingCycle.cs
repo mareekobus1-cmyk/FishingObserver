@@ -284,13 +284,6 @@ public sealed class FishingCycle
     {
         if (Phase == FishingPhase.Stopped || TryExitSession(nowMs) || Phase == FishingPhase.WaitingForCast) return;
         long castAge = nowMs - castStarted;
-        if (beforeMarkedCast != null)
-        {
-            if (locateBobber == null || armBobber == null)
-            {
-                StopForNewMark("Bobber tracking needs a visible bobber.");
-                return;
-            }
         if (Phase == FishingPhase.WaitingAfterTimeout)
         {
             if (nowMs < postTimeoutUntil) return;
@@ -299,6 +292,13 @@ public sealed class FishingCycle
             TryCastWhenDue(nowMs, pressKey);
             return;
         }
+        if (beforeMarkedCast != null)
+        {
+            if (locateBobber == null || armBobber == null)
+            {
+                StopForNewMark("Bobber tracking needs a visible bobber.");
+                return;
+            }
             if ((Phase == FishingPhase.Settling || Phase == FishingPhase.Locating)
                 && castAge >= configuration.MarkedAcquisitionMs)
             {
@@ -423,10 +423,15 @@ public sealed class FishingCycle
             {
                 postTimeoutUntil = nowMs;
             }
-            int reaction = random.Next(configuration.PostTimeoutDelayMinMs,
-                configuration.PostTimeoutDelayMaxMs + 1);
+            int reaction = SamplePostTimeoutDelay();
             postTimeoutUntil += reaction;
             if (log != null) log("post_timeout_delay", reaction.ToString());
+            if (random.NextDouble() < 0.008)
+            {
+                int away = random.Next(8000, 22001);
+                postTimeoutUntil += away;
+                if (log != null) log("walked_away", away.ToString());
+            }
             Phase = FishingPhase.WaitingAfterTimeout;
             return true;
         }
@@ -480,6 +485,12 @@ public sealed class FishingCycle
     {
         return reason == CastReason.MissedCue || reason == CastReason.Skipped
             || reason == CastReason.MaximumGapAfterSkip;
+    }
+
+    private int SamplePostTimeoutDelay()
+    {
+        return SampleHumanDelay(configuration.PostTimeoutDelayMinMs,
+            configuration.PostTimeoutDelayMaxMs);
     }
 
     private bool CanCastNow(long nowMs)
