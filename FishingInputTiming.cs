@@ -116,8 +116,14 @@ internal sealed class FishingInputTiming
         bool sent;
         if (servoPresser != null && IsServoKey(key))
             sent = servoPresser.Press(key, holdMs, out actualHoldMs);
-        else
+        else if (configuration.EnableSoftwareInputFallback)
             sent = FishingWindows.PressKey(game, key, holdMs, out actualHoldMs);
+        else
+        {
+            actualHoldMs = 0;
+            sent = false;
+            if (log != null) log("software_input_disabled", key.ToString());
+        }
         if (sent)
         {
             string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : isExit ? "exit" : "other";

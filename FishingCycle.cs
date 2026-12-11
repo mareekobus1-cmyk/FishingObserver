@@ -101,7 +101,13 @@ public sealed class FishingCycle
             || configuration.PostTimeoutDelayMinMs < 0
             || configuration.PostTimeoutDelayMaxMs < configuration.PostTimeoutDelayMinMs
             || configuration.EmptyReelPauseMinMs < 0
-            || configuration.EmptyReelPauseMaxMs < configuration.EmptyReelPauseMinMs)
+            || configuration.EmptyReelPauseMaxMs < configuration.EmptyReelPauseMinMs
+            || configuration.WalkedAwayChance < 0 || configuration.WalkedAwayChance > 1
+            || configuration.WalkedAwayMinMs < 0
+            || configuration.WalkedAwayMaxMs < configuration.WalkedAwayMinMs
+            || configuration.FocusLossChance < 0 || configuration.FocusLossChance > 1
+            || configuration.FocusLossMinMs < 0
+            || configuration.FocusLossMaxMs < configuration.FocusLossMinMs)
             throw new ArgumentException("Post-timeout configuration contains an invalid value.", "configuration");
 
         this.minReactionMs = minReactionMs;
@@ -426,11 +432,19 @@ public sealed class FishingCycle
             int reaction = SamplePostTimeoutDelay();
             postTimeoutUntil += reaction;
             if (log != null) log("post_timeout_delay", reaction.ToString());
-            if (random.NextDouble() < 0.008)
+            if (random.NextDouble() < configuration.WalkedAwayChance)
             {
-                int away = random.Next(8000, 22001);
+                int away = random.Next(configuration.WalkedAwayMinMs,
+                    configuration.WalkedAwayMaxMs + 1);
                 postTimeoutUntil += away;
                 if (log != null) log("walked_away", away.ToString());
+            }
+            if (random.NextDouble() < configuration.FocusLossChance)
+            {
+                int loss = random.Next(configuration.FocusLossMinMs,
+                    configuration.FocusLossMaxMs + 1);
+                postTimeoutUntil += loss;
+                if (log != null) log("focus_loss", loss.ToString());
             }
             Phase = FishingPhase.WaitingAfterTimeout;
             return true;

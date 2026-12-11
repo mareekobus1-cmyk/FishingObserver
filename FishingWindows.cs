@@ -226,4 +226,5 @@ internal static class FishingWindows
         actualHoldMs = (int)Math.Max(0L, (Stopwatch.GetTimestamp() - start) * 1000L / Stopwatch.Frequency);
         return released;
     }
+
 }

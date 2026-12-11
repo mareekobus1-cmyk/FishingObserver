@@ -65,6 +65,7 @@ internal sealed class FishingObserver : Form
     private bool learning;
     private bool testingSound, waitingForGame;
     private bool exitRequested;
+    private bool exportOnStopRequested;
     private long lastCastSentAt;
     private bool hasCastSentAt;
     private bool suppressCastTracking;
@@ -265,6 +266,7 @@ internal sealed class FishingObserver : Form
             if (autoLure.Checked) SetStatus("Bind your bauble macro to F4 in WoW. An early refresh may ask you to confirm replacing the current bauble.");
             else ReadyStatus();
         };
+        autoLure.Checked = true;
         exitEnabled.Text = "Exit with F12 after";
         exitEnabled.AutoSize = true;
         settings.Controls.Add(exitEnabled, 0, 12);
@@ -360,6 +362,7 @@ internal sealed class FishingObserver : Form
         };
         cue.SelectedIndex = sound.HasTemplate ? 1 : 0;
         if (soundController.LoadError != null) SetStatus(soundController.LoadError);
+        Shown += delegate { ShowHardwareMonitor(); };
     }
 
     private void ChooseReference()
@@ -595,7 +598,11 @@ internal sealed class FishingObserver : Form
             if (!Enabled && !timer.Enabled && !pendingTestStop.HasValue) return;
             if (pendingTestStop.HasValue) StopFishing("Stopped.");
             else if (learning) StartFishing();
-            else if (timer.Enabled) StopFishing("Stopped with F2.");
+            else if (timer.Enabled)
+            {
+                exportOnStopRequested = true;
+                StopFishing("Stopped with F2.");
+            }
             else if (ManualTest) StartManualTest();
             else if (recordingKey) SetStatus("F2 starts or stops fishing. Choose a different fishing key.");
             else StartFishing();
@@ -1047,7 +1054,9 @@ internal sealed class FishingObserver : Form
     private void StopFishing(string reason)
     {
         bool closeAfterStop = exitRequested;
+        bool exportAfterStop = closeAfterStop || exportOnStopRequested;
         exitRequested = false;
+        exportOnStopRequested = false;
         string hardwareLogPath = sessionLog == null ? null : sessionLog.FilePath;
         timer.Stop();
         if (testLog.IsActive)
@@ -1068,14 +1077,16 @@ internal sealed class FishingObserver : Form
             playback = null;
         }
         if (sessionLog != null) { sessionLog.Dispose(); sessionLog = null; }
-        if (closeAfterStop)
+        if (exportAfterStop)
         {
             try
             {
                 testLog.ExportAll(DateTimeOffset.UtcNow, hardwareLogPath);
-                reason = "Exit complete. Logs exported with UTC date and time.";
+                reason = closeAfterStop
+                    ? "Exit complete. Logs exported with UTC date and time."
+                    : reason + " Logs exported with UTC date and time.";
             }
-            catch (Exception ex) { reason = "Exit log export failed. " + ex.Message; }
+            catch (Exception ex) { reason = "Log export failed. " + ex.Message; }
         }
         if (servoPresser != null)
         {
