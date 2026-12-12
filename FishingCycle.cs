@@ -44,8 +44,6 @@ public sealed class FishingCycle
     private bool hasCastSentAt;
     private long suppressUntil;
     private const int CastInFlightMs = 800;
-    // A watched cast this old with quiet water is treated as a miss without waiting for expiry.
-    private const int EmptyCastMs = 28000;
 
     private int lastReactionMs;
     private int lastRecastMs;
@@ -295,17 +293,16 @@ public sealed class FishingCycle
 
     public void Tick(long nowMs, Func<bool> hearsBite, Func<bool> pressKey, bool castSoundHeard)
     {
-        Tick(nowMs, hearsBite, pressKey, castSoundHeard, false, false, false);
+        Tick(nowMs, hearsBite, pressKey, castSoundHeard, false, false);
     }
 
     public void Tick(long nowMs, Func<bool> hearsBite, Func<bool> pressKey, bool castSoundHeard,
-                     bool lootSoundHeard, bool lureSoundHeard, bool emptyCastConfirmed)
+                     bool lootSoundHeard, bool lureSoundHeard)
     {
         if (castSoundHeard) ConfirmCastSound(nowMs);
         if (lootSoundHeard) ConfirmLootSound(nowMs);
         if (lureSoundHeard && Phase != FishingPhase.Stopped && log != null)
             log("lure_sound_confirmed", Phase.ToString());
-        if (emptyCastConfirmed) ConfirmEmptyCast(nowMs, pressKey);
         Tick(nowMs, hearsBite, null, null, pressKey);
     }
 
@@ -323,33 +320,16 @@ public sealed class FishingCycle
         }
     }
 
-    // Quiet water late in a watched cast: start the usual post-timeout handling a little early.
-    private void ConfirmEmptyCast(long nowMs, Func<bool> pressKey)
-    {
-        if (Phase != FishingPhase.Watching) return;
-        long castAge = nowMs - castStarted;
-        if (castAge < EmptyCastMs || castAge >= castExpiryMs) return;
-        if (log != null) log("empty_cast_confirmed", castAge.ToString());
-        StartPostTimeout(nowMs, pressKey, CastReason.MissedCue);
-    }
-
-    // A heard cast sound is hard proof the channel has begun, whatever the cycle believed.
+    // A heard cast sound holds off any cast of ours for the in-flight window, and starts a
+    // session that is waiting for the manual cast. It is not adopted as our own cast in other
+    // phases: nearby players' casts play the same sound, and adopting one would leave the
+    // cycle watching a bobber that is not ours.
     public void ConfirmCastSound(long nowMs)
     {
         if (Phase == FishingPhase.Stopped) return;
         NotifyCastSent(nowMs);
         if (log != null) log("cast_sound_confirmed", Phase.ToString());
-        if (Phase == FishingPhase.WaitingForCast)
-        {
-            ConfirmManualCast(nowMs);
-        }
-        else if (Phase == FishingPhase.WaitingForRetry || Phase == FishingPhase.WaitingAfterTimeout)
-        {
-            // A cast took while a retry was pending: adopt it instead of casting again.
-            postTimeoutReady = false;
-            BeginCast(nowMs);
-            Phase = FishingPhase.Settling;
-        }
+        if (Phase == FishingPhase.WaitingForCast) ConfirmManualCast(nowMs);
     }
 
     public void Tick(long nowMs, Func<bool> seesBite, Func<Point?> locateBobber,

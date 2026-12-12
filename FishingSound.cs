@@ -30,13 +30,6 @@ internal sealed class FishingSound
     private readonly Cue cast = new Cue("FishCast.", 0.94);
     private readonly Cue loot = new Cue("FishLoot.", 0.90);
     private readonly Cue lure = new Cue("FishLure.", 0.92);
-    // Quiet-water tracking on the splash bands, for spotting a cast that will get no bite.
-    private const int SplashBandFirst = 3, SplashBandLast = 10;   // ~500 Hz to ~5 kHz
-    private const double AmbientAlpha = 0.02;           // slow baseline, ~0.8 s to settle
-    private const double QuietEnergyRatio = 1.35;       // above this counts as activity
-    private const int EmptyCastSilenceFrames = 35;      // ~560 ms of quiet in a row
-    private double ambientEnergy;
-    private int quietFrames;
 
     private sealed class Cue
     {
@@ -147,8 +140,6 @@ internal sealed class FishingSound
         pending = false;
         cast.Pending = loot.Pending = lure.Pending = false;
         cast.NextAllowed = loot.NextAllowed = lure.NextAllowed = 0;
-        ambientEnergy = 0;
-        quietFrames = 0;
     }
 
     public bool TakeBite()
@@ -176,13 +167,6 @@ internal sealed class FishingSound
             return count - cue.PendingFrame <= 30
                 && Stopwatch.GetTimestamp() - cue.PendingTimestamp <= Stopwatch.Frequency / 2;
         }
-    }
-
-    // True when the splash bands have stayed near the ambient level for ~560 ms,
-    // i.e. nothing is happening on the water. The caller decides how old the cast must be.
-    public bool IsEmptyCastConfirmed()
-    {
-        lock (gate) return ambientEnergy > 0 && quietFrames > EmptyCastSilenceFrames;
     }
 
     public void Feed(float[] mono, int rate)
@@ -244,7 +228,6 @@ internal sealed class FishingSound
             f.Bands[b] = Math.Sqrt(energy)/Size;
         }
         count++;
-        TrackQuiet(f);
         // Extra cues are matched before the bite cooldown: loot and the recast follow a bite within it.
         MatchCue(cast);
         MatchCue(loot);
@@ -272,18 +255,6 @@ internal sealed class FishingSound
                 break;
             }
         }
-    }
-
-    private void TrackQuiet(Frame f)
-    {
-        double energy = 0;
-        for (int b = SplashBandFirst; b <= SplashBandLast; b++) energy += f.Bands[b]*f.Bands[b];
-        energy = Math.Sqrt(energy);
-        if (ambientEnergy <= 0) { ambientEnergy = Math.Max(energy, 1e-9); quietFrames = 0; return; }
-        if (energy < ambientEnergy * QuietEnergyRatio) quietFrames++;
-        else quietFrames = 0;
-        // Bursts are capped so a splash does not drag the baseline up for seconds.
-        ambientEnergy += AmbientAlpha * (Math.Min(energy, ambientEnergy * QuietEnergyRatio) - ambientEnergy);
     }
 
     private void MatchCue(Cue cue)

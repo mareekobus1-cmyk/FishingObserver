@@ -711,7 +711,7 @@ internal sealed class FishingObserver : Form
             nextMouseJitterAt = clock.ElapsedMilliseconds + random.Next(
                 configuration.MouseJitterIntervalMinMs, configuration.MouseJitterIntervalMaxMs + 1);
             if (autoLure.Checked)
-                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F4), (int)(lureWait.Value * 1000));
+                cycle.ConfigureLure(() => PressAutomaticKey(Keys.F4, false), (int)(lureWait.Value * 1000));
             if (exitEnabled.Checked)
                 cycle.ConfigureSessionExit(PressExitKey, exitDuration.Value.TimeOfDay);
             if (!SoundMode) cycle.ConfigureMarkedBobber(CaptureBeforeCast);
@@ -743,16 +743,22 @@ internal sealed class FishingObserver : Form
         catch (Exception ex) { StopFishing("Could not start. " + ex.Message); }
     }
 
-    private bool PressFishingKey() { return PressAutomaticKey(fishingKey); }
+    // The fishing key both casts and reels. Only casts go through the in-flight cast guard:
+    // blocking a reel would make the cycle treat it as a failed key and stop the session.
+    private bool PressFishingKey()
+    {
+        bool isReel = cycle != null && cycle.Phase == FishingPhase.WaitingToReel;
+        return PressAutomaticKey(fishingKey, !isReel);
+    }
 
     private bool PressEmptyReelKey()
     {
-        return PressAutomaticKey(fishingKey);
+        return PressAutomaticKey(fishingKey, false);
     }
 
     private bool PressExitKey()
     {
-        bool sent = PressAutomaticKey(Keys.F12);
+        bool sent = PressAutomaticKey(Keys.F12, false);
         if (sent) exitRequested = true;
         return sent;
     }
@@ -793,9 +799,8 @@ internal sealed class FishingObserver : Form
             hardwareMonitor.AppendTrace(message);
     }
 
-    private bool PressAutomaticKey(Keys key)
+    private bool PressAutomaticKey(Keys key, bool isCast)
     {
-        bool isCast = key == fishingKey;
         if (isCast && !CanCastNow()) return false;
         Action<string, string> log = sessionLog == null ? null : new Action<string, string>(sessionLog.Write);
         FishingInputResult result = inputTiming.Press(key, game, fishingKey,
@@ -987,7 +992,7 @@ internal sealed class FishingObserver : Form
                     return;
                 }
                 cycle.Tick(clock.ElapsedMilliseconds, sound.TakeBite, PressFishingKey,
-                    castHeard, lootHeard, lureHeard, sound.IsEmptyCastConfirmed());
+                    castHeard, lootHeard, lureHeard);
                 if (cycle.Phase == FishingPhase.WaitingForCast) PrepareManualCast();
                 if (before != FishingPhase.Watching && cycle.Phase == FishingPhase.Watching) sound.RearmAfterCast();
             }
