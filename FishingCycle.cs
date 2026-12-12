@@ -39,9 +39,13 @@ public sealed class FishingCycle
     private CastReason postTimeoutReason;
     private long postTimeoutUntil;
     private bool postTimeoutReady;
+    private bool skipProtectionNextCast;
     private long lastCastSentAt;
     private bool hasCastSentAt;
+    private long suppressUntil;
     private const int CastInFlightMs = 800;
+    // A watched cast this old with quiet water is treated as a miss without waiting for expiry.
+    private const int EmptyCastMs = 28000;
 
     private int lastReactionMs;
     private int lastRecastMs;
@@ -247,7 +251,9 @@ public sealed class FishingCycle
         residualReactionBonusMs = 0;
         residualCastsRemaining = 0;
         postTimeoutReady = false;
+        skipProtectionNextCast = false;
         hasCastSentAt = false;
+        suppressUntil = 0;
         StopReason = "";
         Phase = FishingPhase.WaitingForCast;
     }
@@ -268,7 +274,9 @@ public sealed class FishingCycle
         StopReason = "";
         candidate = null;
         postTimeoutReady = false;
+        skipProtectionNextCast = false;
         hasCastSentAt = false;
+        suppressUntil = 0;
     }
 
     public long? RemainingDelayMs(long nowMs)
@@ -283,6 +291,65 @@ public sealed class FishingCycle
     public void Tick(long nowMs, Func<bool> hearsBite, Func<bool> pressKey)
     {
         Tick(nowMs, hearsBite, null, null, pressKey);
+    }
+
+    public void Tick(long nowMs, Func<bool> hearsBite, Func<bool> pressKey, bool castSoundHeard)
+    {
+        Tick(nowMs, hearsBite, pressKey, castSoundHeard, false, false, false);
+    }
+
+    public void Tick(long nowMs, Func<bool> hearsBite, Func<bool> pressKey, bool castSoundHeard,
+                     bool lootSoundHeard, bool lureSoundHeard, bool emptyCastConfirmed)
+    {
+        if (castSoundHeard) ConfirmCastSound(nowMs);
+        if (lootSoundHeard) ConfirmLootSound(nowMs);
+        if (lureSoundHeard && Phase != FishingPhase.Stopped && log != null)
+            log("lure_sound_confirmed", Phase.ToString());
+        if (emptyCastConfirmed) ConfirmEmptyCast(nowMs, pressKey);
+        Tick(nowMs, hearsBite, null, null, pressKey);
+    }
+
+    // Loot means a catch ended the channel, whether or not this cycle sent the reel.
+    public void ConfirmLootSound(long nowMs)
+    {
+        if (Phase == FishingPhase.Stopped) return;
+        if (log != null) log("loot_sound_confirmed", Phase.ToString());
+        if (Phase == FishingPhase.Watching || Phase == FishingPhase.WaitingToReel
+            || Phase == FishingPhase.SkippedBite)
+        {
+            // Recast on the normal human recast delay instead of waiting out the channel.
+            reeledAt = nowMs;
+            Phase = FishingPhase.WaitingToRecast;
+        }
+    }
+
+    // Quiet water late in a watched cast: start the usual post-timeout handling a little early.
+    private void ConfirmEmptyCast(long nowMs, Func<bool> pressKey)
+    {
+        if (Phase != FishingPhase.Watching) return;
+        long castAge = nowMs - castStarted;
+        if (castAge < EmptyCastMs || castAge >= castExpiryMs) return;
+        if (log != null) log("empty_cast_confirmed", castAge.ToString());
+        StartPostTimeout(nowMs, pressKey, CastReason.MissedCue);
+    }
+
+    // A heard cast sound is hard proof the channel has begun, whatever the cycle believed.
+    public void ConfirmCastSound(long nowMs)
+    {
+        if (Phase == FishingPhase.Stopped) return;
+        NotifyCastSent(nowMs);
+        if (log != null) log("cast_sound_confirmed", Phase.ToString());
+        if (Phase == FishingPhase.WaitingForCast)
+        {
+            ConfirmManualCast(nowMs);
+        }
+        else if (Phase == FishingPhase.WaitingForRetry || Phase == FishingPhase.WaitingAfterTimeout)
+        {
+            // A cast took while a retry was pending: adopt it instead of casting again.
+            postTimeoutReady = false;
+            BeginCast(nowMs);
+            Phase = FishingPhase.Settling;
+        }
     }
 
     public void Tick(long nowMs, Func<bool> seesBite, Func<Point?> locateBobber,
@@ -337,7 +404,11 @@ public sealed class FishingCycle
         if (Phase == FishingPhase.Watching)
         {
             if (!seesBite() || Phase == FishingPhase.Stopped) return;
-            if (skipPercent != 0 && random.Next(100) < skipPercent)
+            if (skipProtectionNextCast)
+            {
+                skipProtectionNextCast = false;
+            }
+            else if (skipPercent != 0 && random.Next(100) < skipPercent)
             {
                 SkippedBites++;
                 skippedCurrentCast = true;
@@ -414,39 +485,7 @@ public sealed class FishingCycle
         else reason = maxGapFirst ? CastReason.MaximumGap : CastReason.MissedCue;
         if (IsTimeoutRetry(reason))
         {
-            postTimeoutReason = reason;
-            if (random.NextDouble() < configuration.RealisedMissChance)
-            {
-                if (!Send(pressEmptyReelKey ?? pressKey)) return true;
-                Reels++;
-                ReportInput(nowMs, "Reel empty line after missed cast");
-                if (log != null) log("realised_miss_reel", "reeled empty line");
-                int pause = random.Next(configuration.EmptyReelPauseMinMs,
-                    configuration.EmptyReelPauseMaxMs + 1);
-                postTimeoutUntil = nowMs + pause;
-            }
-            else
-            {
-                postTimeoutUntil = nowMs;
-            }
-            int reaction = SamplePostTimeoutDelay();
-            postTimeoutUntil += reaction;
-            if (log != null) log("post_timeout_delay", reaction.ToString());
-            if (random.NextDouble() < configuration.WalkedAwayChance)
-            {
-                int away = random.Next(configuration.WalkedAwayMinMs,
-                    configuration.WalkedAwayMaxMs + 1);
-                postTimeoutUntil += away;
-                if (log != null) log("walked_away", away.ToString());
-            }
-            if (random.NextDouble() < configuration.FocusLossChance)
-            {
-                int loss = random.Next(configuration.FocusLossMinMs,
-                    configuration.FocusLossMaxMs + 1);
-                postTimeoutUntil += loss;
-                if (log != null) log("focus_loss", loss.ToString());
-            }
-            Phase = FishingPhase.WaitingAfterTimeout;
+            StartPostTimeout(nowMs, pressKey, reason);
             return true;
         }
         bool betweenCasts = afterReel || nowMs - castStarted >= configuration.FishingChannelMs;
@@ -495,6 +534,49 @@ public sealed class FishingCycle
         ReportInput(nowMs, action);
     }
 
+    // Missed or abandoned cast: optional empty reel, then the human post-timeout pause.
+    private void StartPostTimeout(long nowMs, Func<bool> pressKey, CastReason reason)
+    {
+        postTimeoutReason = reason;
+        bool wasRealisedMiss = false;
+        if (random.NextDouble() < configuration.RealisedMissChance)
+        {
+            if (!Send(pressEmptyReelKey ?? pressKey)) return;
+            wasRealisedMiss = true;
+            skipProtectionNextCast = true;
+            Reels++;
+            ReportInput(nowMs, "Reel empty line after missed cast");
+            if (log != null) log("realised_miss_reel", "reeled empty line");
+            int pause = random.Next(configuration.EmptyReelPauseMinMs,
+                configuration.EmptyReelPauseMaxMs + 1);
+            postTimeoutUntil = nowMs + pause;
+        }
+        else
+        {
+            postTimeoutUntil = nowMs;
+        }
+        int reaction = SamplePostTimeoutDelay();
+        postTimeoutUntil += reaction;
+        if (wasRealisedMiss)
+            postTimeoutUntil += random.Next(1200, 2801);
+        if (log != null) log("post_timeout_delay", reaction.ToString());
+        if (random.NextDouble() < configuration.WalkedAwayChance)
+        {
+            int away = random.Next(configuration.WalkedAwayMinMs,
+                configuration.WalkedAwayMaxMs + 1);
+            postTimeoutUntil += away;
+            if (log != null) log("walked_away", away.ToString());
+        }
+        if (random.NextDouble() < configuration.FocusLossChance)
+        {
+            int loss = random.Next(configuration.FocusLossMinMs,
+                configuration.FocusLossMaxMs + 1);
+            postTimeoutUntil += loss;
+            if (log != null) log("focus_loss", loss.ToString());
+        }
+        Phase = FishingPhase.WaitingAfterTimeout;
+    }
+
     private bool IsTimeoutRetry(CastReason reason)
     {
         return reason == CastReason.MissedCue || reason == CastReason.Skipped
@@ -509,8 +591,10 @@ public sealed class FishingCycle
 
     private bool CanCastNow(long nowMs)
     {
+        if (nowMs < suppressUntil) return false;
         if (hasCastSentAt && nowMs - lastCastSentAt < CastInFlightMs)
         {
+            suppressUntil = lastCastSentAt + CastInFlightMs + 50;
             if (log != null) log("double_cast_suppressed", (nowMs - lastCastSentAt).ToString());
             return false;
         }

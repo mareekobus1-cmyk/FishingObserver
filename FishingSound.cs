@@ -25,6 +25,29 @@ internal sealed class FishingSound
     private double peakSinceRead;
     private long count, nextAllowed, consumedUntil, pendingTimestamp, pendingFrame;
     private bool pending;
+    // Extra cue templates beside the bite: FishCast.*, FishLoot.*, FishLure.* .pattern.
+    private const int CueCooldownFrames = 45;   // ~0.7 s, so one sound fires once
+    private readonly Cue cast = new Cue("FishCast.", 0.94);
+    private readonly Cue loot = new Cue("FishLoot.", 0.90);
+    private readonly Cue lure = new Cue("FishLure.", 0.92);
+    // Quiet-water tracking on the splash bands, for spotting a cast that will get no bite.
+    private const int SplashBandFirst = 3, SplashBandLast = 10;   // ~500 Hz to ~5 kHz
+    private const double AmbientAlpha = 0.02;           // slow baseline, ~0.8 s to settle
+    private const double QuietEnergyRatio = 1.35;       // above this counts as activity
+    private const int EmptyCastSilenceFrames = 35;      // ~560 ms of quiet in a row
+    private double ambientEnergy;
+    private int quietFrames;
+
+    private sealed class Cue
+    {
+        internal readonly string Prefix;
+        internal readonly double Threshold;
+        internal SoundPattern[] Patterns = new SoundPattern[0];
+        internal int SoundCount;
+        internal bool Pending;
+        internal long PendingFrame, PendingTimestamp, NextAllowed;
+        internal Cue(string prefix, double threshold) { Prefix = prefix; Threshold = threshold; }
+    }
 
     private sealed class Frame
     {
@@ -47,6 +70,9 @@ internal sealed class FishingSound
     public bool HasTemplate { get { lock (gate) return personal != null || builtIns.Length != 0; } }
     internal SoundPattern Personal { get { lock (gate) return personal; } }
     internal int BuiltInCount { get { lock (gate) return builtInCount; } }
+    internal int CastSoundCount { get { lock (gate) return cast.SoundCount; } }
+    internal int LootSoundCount { get { lock (gate) return loot.SoundCount; } }
+    internal int LureSoundCount { get { lock (gate) return lure.SoundCount; } }
 
     internal void SetPersonal(SoundPattern value)
     {
@@ -65,6 +91,28 @@ internal sealed class FishingSound
             }
         }
         lock (gate) { builtIns = patterns.ToArray(); builtInCount = soundCount; ClearHistory(); }
+    }
+
+    internal void LoadExtraPatterns()
+    {
+        Cue[] cues = { cast, loot, lure };
+        var loaded = new SoundPattern[cues.Length][];
+        var counts = new int[cues.Length];
+        Assembly assembly = typeof(FishingSound).Assembly;
+        for (int c = 0; c < cues.Length; c++) {
+            var patterns = new List<SoundPattern>();
+            foreach (string name in assembly.GetManifestResourceNames()) {
+                if (name.StartsWith(cues[c].Prefix, StringComparison.Ordinal) && name.EndsWith(".pattern", StringComparison.Ordinal)) {
+                    patterns.AddRange(SoundPattern.ReadBuiltIn(assembly.GetManifestResourceStream(name)));
+                    counts[c]++;
+                }
+            }
+            loaded[c] = patterns.ToArray();
+        }
+        lock (gate) {
+            for (int c = 0; c < cues.Length; c++) { cues[c].Patterns = loaded[c]; cues[c].SoundCount = counts[c]; }
+            ClearHistory();
+        }
     }
 
     internal double ReadPeak()
@@ -97,6 +145,10 @@ internal sealed class FishingSound
         bucketSum = 0;
         peakSinceRead = 0;
         pending = false;
+        cast.Pending = loot.Pending = lure.Pending = false;
+        cast.NextAllowed = loot.NextAllowed = lure.NextAllowed = 0;
+        ambientEnergy = 0;
+        quietFrames = 0;
     }
 
     public bool TakeBite()
@@ -109,6 +161,28 @@ internal sealed class FishingSound
             consumedUntil = nextAllowed;
             return true;
         }
+    }
+
+    // Each returns true once per heard sound, if it was heard within the last ~0.5 s.
+    public bool TakeCast() { return TakePending(cast); }
+    public bool TakeLoot() { return TakePending(loot); }
+    public bool TakeLure() { return TakePending(lure); }
+
+    private bool TakePending(Cue cue)
+    {
+        lock (gate) {
+            if (!cue.Pending) return false;
+            cue.Pending = false;
+            return count - cue.PendingFrame <= 30
+                && Stopwatch.GetTimestamp() - cue.PendingTimestamp <= Stopwatch.Frequency / 2;
+        }
+    }
+
+    // True when the splash bands have stayed near the ambient level for ~560 ms,
+    // i.e. nothing is happening on the water. The caller decides how old the cast must be.
+    public bool IsEmptyCastConfirmed()
+    {
+        lock (gate) return ambientEnergy > 0 && quietFrames > EmptyCastSilenceFrames;
     }
 
     public void Feed(float[] mono, int rate)
@@ -170,6 +244,11 @@ internal sealed class FishingSound
             f.Bands[b] = Math.Sqrt(energy)/Size;
         }
         count++;
+        TrackQuiet(f);
+        // Extra cues are matched before the bite cooldown: loot and the recast follow a bite within it.
+        MatchCue(cast);
+        MatchCue(loot);
+        MatchCue(lure);
         if (count < nextAllowed) return;
         int previousLength = 0;
         bool haveSignature = false;
@@ -190,6 +269,42 @@ internal sealed class FishingSound
                 pending = true; pendingFrame = count; pendingTimestamp = Stopwatch.GetTimestamp();
                 // One stock effect can have several distinct splashes over 3.49 s.
                 nextAllowed = count + (builtIns.Length > 0 ? 220 : 45);
+                break;
+            }
+        }
+    }
+
+    private void TrackQuiet(Frame f)
+    {
+        double energy = 0;
+        for (int b = SplashBandFirst; b <= SplashBandLast; b++) energy += f.Bands[b]*f.Bands[b];
+        energy = Math.Sqrt(energy);
+        if (ambientEnergy <= 0) { ambientEnergy = Math.Max(energy, 1e-9); quietFrames = 0; return; }
+        if (energy < ambientEnergy * QuietEnergyRatio) quietFrames++;
+        else quietFrames = 0;
+        // Bursts are capped so a splash does not drag the baseline up for seconds.
+        ambientEnergy += AmbientAlpha * (Math.Min(energy, ambientEnergy * QuietEnergyRatio) - ambientEnergy);
+    }
+
+    private void MatchCue(Cue cue)
+    {
+        if (cue.Patterns.Length == 0 || count < cue.NextAllowed) return;
+        int previousLength = 0;
+        bool haveSignature = false;
+        for (int i = 0; i < cue.Patterns.Length; i++) {
+            SoundPattern pattern = cue.Patterns[i];
+            if (pattern == null || count < Baseline + pattern.Frames) continue;
+            if (previousLength != pattern.Frames) {
+                previousLength = pattern.Frames;
+                long start = count - pattern.Frames;
+                haveSignature = OnsetStrength(start, false) > 0 && Signature(start, pattern.Frames, candidate);
+            }
+            if (!haveSignature) continue;
+            double similarity = 0;
+            for (int k = 0; k < candidate.Length; k++) similarity += candidate[k] * pattern.Bands[k];
+            if (similarity >= cue.Threshold) {
+                cue.Pending = true; cue.PendingFrame = count; cue.PendingTimestamp = Stopwatch.GetTimestamp();
+                cue.NextAllowed = count + CueCooldownFrames;
                 break;
             }
         }

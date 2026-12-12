@@ -129,7 +129,7 @@ internal sealed class FishingInputTiming
             string kind = isReel ? "reel" : isLure ? "lure" : isRecast ? "recast" : isExit ? "exit" : "other";
             if (log != null) log("keypress", key + "," + holdMs + "," + actualHoldMs + "," + kind);
 
-            if (key == fishingKey && source.NextDouble() < configuration.DoubleTapChance)
+            if (key != fishingKey && source.NextDouble() < configuration.DoubleTapChance)
             {
                 int gap = source.Next(configuration.DoubleTapGapMinimumMs, configuration.DoubleTapGapMaximumMs + 1);
                 System.Threading.Thread.Sleep(gap);

@@ -13,6 +13,7 @@ internal sealed class FishingSoundController
         this.referencePath = referencePath;
         Sound = new FishingSound();
         Sound.LoadBuiltIns();
+        Sound.LoadExtraPatterns();
         if (referencePath != null && File.Exists(referencePath))
         {
             try { Sound.SetPersonal(SoundPattern.Read(File.OpenRead(referencePath))); }

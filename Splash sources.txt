@@ -20,3 +20,9 @@ manual fishing key in WoW. A separate casting effect, sound kit 3354 (file
 To check playback manually in WoW, use Test sound in the observer and enter
 /run PlaySoundFile(569816, "SFX")
 in game chat. Substitute another file ID from the table to test a variant.
+
+FishCast.569807.pattern is the cast-start cue (sound kit 3354, file 569807),
+built the same way: eight 2 ms timing alignments packed into one bank.
+
+FishLoot.567517.pattern is the loot cue (UiLootPickUpItem, sound kit 1279,
+file 567517), built the same way. It is the generic item-into-bags click.

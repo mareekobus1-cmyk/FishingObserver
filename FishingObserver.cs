@@ -68,7 +68,6 @@ internal sealed class FishingObserver : Form
     private bool exportOnStopRequested;
     private long lastCastSentAt;
     private bool hasCastSentAt;
-    private bool suppressCastTracking;
     private const int CastInFlightMs = 800;
     private long focusDeadline, lastMatch;
     private int matches;
@@ -748,9 +747,7 @@ internal sealed class FishingObserver : Form
 
     private bool PressEmptyReelKey()
     {
-        suppressCastTracking = true;
-        try { return PressAutomaticKey(fishingKey); }
-        finally { suppressCastTracking = false; }
+        return PressAutomaticKey(fishingKey);
     }
 
     private bool PressExitKey()
@@ -798,7 +795,7 @@ internal sealed class FishingObserver : Form
 
     private bool PressAutomaticKey(Keys key)
     {
-        bool isCast = key == fishingKey && !suppressCastTracking;
+        bool isCast = key == fishingKey;
         if (isCast && !CanCastNow()) return false;
         Action<string, string> log = sessionLog == null ? null : new Action<string, string>(sessionLog.Write);
         FishingInputResult result = inputTiming.Press(key, game, fishingKey,
@@ -945,7 +942,7 @@ internal sealed class FishingObserver : Form
             long sessionMs = clock.ElapsedMilliseconds - sessionStart;
             int effectiveSkip = (int)skipPercent.Value;
             if (sessionMs > 15 * 60 * 1000)
-                effectiveSkip = Math.Min(35, effectiveSkip + (int)((sessionMs - 15 * 60 * 1000) / 120000));
+                effectiveSkip = Math.Min(18, effectiveSkip + (int)((sessionMs - 15 * 60 * 1000) / 300000));
             if (residualTensionCasts > 0)
             {
                 effectiveSkip += residualTensionBonus;
@@ -966,19 +963,31 @@ internal sealed class FishingObserver : Form
             if (SoundMode)
             {
                 FishingPhase before = cycle.Phase;
+                bool castHeard = sound.TakeCast();
+                bool lootHeard = sound.TakeLoot();
+                bool lureHeard = sound.TakeLure();
+                if (castHeard)
+                {
+                    lastCastSentAt = clock.ElapsedMilliseconds;
+                    hasCastSentAt = true;
+                }
                 if (before == FishingPhase.WaitingForCast)
                 {
                     if (cycle.TryExitSession(clock.ElapsedMilliseconds)) { StopFishing(cycle.StopReason); return; }
-                    if (FreshManualCast())
+                    if (FreshManualCast() || castHeard)
                     {
                         LogAutomaticStart();
-                        cycle.ConfirmManualCast(clock.ElapsedMilliseconds);
+                        long manualCastAt = clock.ElapsedMilliseconds;
+                        cycle.ConfirmManualCast(manualCastAt);
+                        lastCastSentAt = manualCastAt;
+                        hasCastSentAt = true;
                         sound.ResetListening();
                     }
                     ShowState();
                     return;
                 }
-                cycle.Tick(clock.ElapsedMilliseconds, sound.TakeBite, PressFishingKey);
+                cycle.Tick(clock.ElapsedMilliseconds, sound.TakeBite, PressFishingKey,
+                    castHeard, lootHeard, lureHeard, sound.IsEmptyCastConfirmed());
                 if (cycle.Phase == FishingPhase.WaitingForCast) PrepareManualCast();
                 if (before != FishingPhase.Watching && cycle.Phase == FishingPhase.Watching) sound.RearmAfterCast();
             }
